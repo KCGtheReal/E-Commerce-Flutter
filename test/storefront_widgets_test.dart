@@ -21,6 +21,7 @@ import 'package:reset_store/screens/checkout/checkout_screen.dart';
 import 'package:reset_store/screens/home/home_screen.dart';
 import 'package:reset_store/screens/product/product_detail_screen.dart';
 import 'package:reset_store/screens/shop/shop_screen.dart';
+import 'package:reset_store/widgets/common_states.dart';
 import 'package:reset_store/widgets/reset_scaffold.dart';
 import 'package:reset_store/widgets/search_modal.dart';
 import 'test_helpers.dart';
@@ -625,5 +626,73 @@ void main() {
         tester.widget<DecoratedBox>(pillFinder).decoration as BoxDecoration;
     expect(pillDecor.color, AppColors.softCharcoal);
     expect(pillDecor.color?.a, 1.0);
+  });
+
+  testWidgets(
+      'ResetErrorBanner translates raw host lookup failures into friendly EN & Khmer offline states without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final storage = await AppStorage.create();
+    final apiClient = ApiClient(
+      storage: storage,
+      httpClient: MockClient((_) async => jsonMockResponse(<String, dynamic>{})),
+    );
+    var retried = false;
+
+    await tester.pumpWidget(
+      await _wrapApp(
+        apiClient: apiClient,
+        storage: storage,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: ResetErrorBanner(
+            message:
+                "Failed host lookup: 'input-mazda-path-understand.trycloudflare.com'",
+            onRetry: () => retried = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('Failed host lookup'), findsNothing);
+    expect(find.textContaining('trycloudflare.com'), findsNothing);
+    expect(find.text('Store is currently offline'), findsOneWidget);
+    expect(find.text('Try Again'), findsOneWidget);
+    expect(find.byIcon(Icons.cloud_off_rounded), findsOneWidget);
+
+    await tester.tap(find.text('Try Again'));
+    expect(retried, isTrue);
+
+    final settingsKm = AppSettingsProvider(storage);
+    await settingsKm.setLocale('km');
+    await tester.pumpWidget(
+      await _wrapApp(
+        apiClient: apiClient,
+        storage: storage,
+        settingsProvider: settingsKm,
+        brightness: Brightness.dark,
+        locale: 'km',
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: ResetErrorBanner(
+            message: 'Connection refused',
+            onRetry: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('មិនអាចភ្ជាប់ទៅហាងបានទេ'), findsOneWidget);
+    expect(find.text('ព្យាយាមម្តងទៀត'), findsOneWidget);
   });
 }

@@ -824,10 +824,10 @@ class ApiClient {
           allowDiscoveryRetry: false,
         );
       }
-      throw const ApiException(
+      throw ApiException(
         statusCode: 0,
         code: 'NETWORK_TIMEOUT',
-        message: 'Connection timed out. Please check your network and retry.',
+        message: sanitizeNetworkErrorMessage('', isTimeout: true),
       );
     } on http.ClientException catch (e) {
       if (allowDiscoveryRetry &&
@@ -842,18 +842,18 @@ class ApiClient {
           allowDiscoveryRetry: false,
         );
       }
+      debugPrint('ApiClient network error ($attemptBaseUrl): ${e.message}');
       throw ApiException(
         statusCode: 0,
         code: 'NETWORK_ERROR',
-        message: e.message.isNotEmpty
-            ? e.message
-            : 'Unable to reach RESET Store server.',
+        message: sanitizeNetworkErrorMessage(e.message),
       );
     } catch (e) {
+      debugPrint('ApiClient request error ($attemptBaseUrl): $e');
       throw ApiException(
         statusCode: 0,
         code: 'NETWORK_ERROR',
-        message: e.toString(),
+        message: sanitizeNetworkErrorMessage(e.toString()),
       );
     }
 
@@ -864,8 +864,8 @@ class ApiClient {
         decoded = asMap(raw);
       } on FormatException {
         if (response.statusCode >= 200 && response.statusCode < 300) {
-          throw ApiException(
-            statusCode: response.statusCode,
+          throw const ApiException(
+            statusCode: 500,
             code: 'INVALID_JSON',
             message: 'Unexpected server response format.',
           );
@@ -896,12 +896,16 @@ class ApiClient {
       });
     }
 
+    final isOriginUnavailable =
+        (response.statusCode >= 502 && response.statusCode <= 504) ||
+            (response.statusCode >= 520 && response.statusCode <= 530);
     final fallbackMessage = switch (response.statusCode) {
       401 => 'Authentication required. Please sign in.',
       403 => 'You are not authorized to access this resource.',
       404 => 'The requested resource was not found.',
       422 => 'Please check the highlighted fields and try again.',
       429 => 'Too many requests. Please wait a moment and try again.',
+      _ when isOriginUnavailable => sanitizeNetworkErrorMessage(''),
       _ => 'Server error (${response.statusCode}). Please try again.',
     };
 

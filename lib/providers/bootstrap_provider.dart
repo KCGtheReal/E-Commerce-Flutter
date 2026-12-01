@@ -130,7 +130,8 @@ class BootstrapProvider extends ChangeNotifier {
       _errorMessage = e.message;
       return null;
     } catch (e) {
-      _errorMessage = e.toString();
+      debugPrint('BootstrapProvider unexpected error: $e');
+      _errorMessage = sanitizeNetworkErrorMessage(e.toString());
       return null;
     } finally {
       _isLoading = false;

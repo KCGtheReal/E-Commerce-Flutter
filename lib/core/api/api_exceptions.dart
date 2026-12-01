@@ -1,3 +1,58 @@
+enum ApiErrorCategory { offline, timeout, general }
+
+ApiErrorCategory classifyErrorMessage(String message) {
+  final normalized = message.trim().toLowerCase();
+  if (normalized.isEmpty) {
+    return ApiErrorCategory.offline;
+  }
+  if (normalized.contains('timed out') ||
+      normalized.contains('timeoutexception') ||
+      normalized.contains('network_timeout')) {
+    return ApiErrorCategory.timeout;
+  }
+  const offlineMarkers = <String>[
+    'failed host lookup',
+    'socketexception',
+    'clientexception',
+    'handshakeexception',
+    'connection refused',
+    'connection reset',
+    'connection closed',
+    'connection terminated',
+    'network is unreachable',
+    'no route to host',
+    'no address associated',
+    'failed to fetch',
+    'xmlhttprequest',
+    'trycloudflare.com',
+    'unable to reach',
+    'unable to connect',
+    'store is currently offline',
+    'store is temporarily offline',
+    'server error (502)',
+    'server error (503)',
+    'server error (52',
+    'server error (530)',
+  ];
+  for (final marker in offlineMarkers) {
+    if (normalized.contains(marker)) {
+      return ApiErrorCategory.offline;
+    }
+  }
+  return ApiErrorCategory.general;
+}
+
+String sanitizeNetworkErrorMessage(
+  String rawMessage, {
+  bool isTimeout = false,
+}) {
+  if (isTimeout ||
+      classifyErrorMessage(rawMessage) == ApiErrorCategory.timeout) {
+    return 'Connection timed out. Please check your internet connection and try again.';
+  }
+  return 'Unable to connect to the store right now. Please make sure the store server is running or check your internet connection, then try again.';
+}
+
 class ApiException implements Exception {
   const ApiException({
     required this.statusCode,

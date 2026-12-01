@@ -369,6 +369,13 @@ class AppStrings {
     'error_required': 'This field is required.',
     'error_invalid_email': 'Please enter a valid email address.',
     'error_server_config': 'API Server URL',
+    'try_again': 'Try Again',
+    'error_offline_title': 'Store is currently offline',
+    'error_offline_subtitle':
+        'We could not connect to RESET right now. Make sure the store server is running or check your internet connection, then try again.',
+    'error_timeout_title': 'Connection timed out',
+    'error_timeout_subtitle':
+        'The store took too long to respond. Please check your internet connection and try again.',
   };
 
   static const Map<String, String> _km = {
@@ -728,5 +735,12 @@ class AppStrings {
     'error_required': 'សូមបំពេញព័ត៌មាននេះ។',
     'error_invalid_email': 'សូមបញ្ចូលអ៊ីមែលឱ្យបានត្រឹមត្រូវ។',
     'error_server_config': 'អាសយដ្ឋានម៉ាស៊ីនមេ API',
+    'try_again': 'ព្យាយាមម្តងទៀត',
+    'error_offline_title': 'មិនអាចភ្ជាប់ទៅហាងបានទេ',
+    'error_offline_subtitle':
+        'មិនអាចភ្ជាប់ទៅកាន់ RESET បានទេនៅពេលនេះ។ សូមពិនិត្យមើលថាម៉ាស៊ីនមេហាងកំពុងដំណើរការ ឬពិនិត្យការតភ្ជាប់អ៊ីនធឺណិត រួចសាកល្បងម្តងទៀត។',
+    'error_timeout_title': 'ការតភ្ជាប់អស់ពេល',
+    'error_timeout_subtitle':
+        'ម៉ាស៊ីនមេហាងឆ្លើយតបយឺតជាងធម្មតា។ សូមពិនិត្យអ៊ីនធឺណិត រួចសាកល្បងម្តងទៀត។',
   };
 }

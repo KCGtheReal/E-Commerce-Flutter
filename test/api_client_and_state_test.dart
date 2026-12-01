@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -336,5 +339,71 @@ void main() {
     expect(cartProvider.selectedShippingMethod, 'standard');
     expect(cartProvider.canUseExpressShipping, isFalse);
     expect(cartProvider.cart?.shippingFeeCents, 0);
+  });
+
+  test('ApiClient sanitizes raw host lookup, timeout, and Cloudflare 530 errors',
+      () async {
+    final storage = await AppStorage.create();
+
+    final dnsFailApi = ApiClient(
+      storage: storage,
+      httpClient: MockClient(
+        (_) => throw http.ClientException(
+          "Failed host lookup: 'input-mazda-path-understand.trycloudflare.com' (OS Error: No address associated with hostname, errno = 7)",
+        ),
+      ),
+    );
+    await expectLater(
+      dnsFailApi.getHome(),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.statusCode, 'statusCode', 0)
+            .having((e) => e.code, 'code', 'NETWORK_ERROR')
+            .having(
+              (e) => e.message.toLowerCase(),
+              'message',
+              allOf(
+                isNot(contains('failed host lookup')),
+                isNot(contains('trycloudflare')),
+                contains('unable to connect'),
+              ),
+            ),
+      ),
+    );
+
+    final timeoutApi = ApiClient(
+      storage: storage,
+      httpClient: MockClient((_) => throw TimeoutException('request timed out')),
+    );
+    await expectLater(
+      timeoutApi.getHome(),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.code, 'code', 'NETWORK_TIMEOUT')
+            .having((e) => e.message.toLowerCase(), 'message', contains('timed out')),
+      ),
+    );
+
+    final tunnelDownApi = ApiClient(
+      storage: storage,
+      httpClient: MockClient(
+        (_) async => http.Response('<html>error code: 1033</html>', 530),
+      ),
+    );
+    await expectLater(
+      tunnelDownApi.getHome(),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.statusCode, 'statusCode', 530)
+            .having(
+              (e) => e.message.toLowerCase(),
+              'message',
+              allOf(
+                isNot(contains('server error (530)')),
+                contains('unable to connect'),
+              ),
+            ),
+      ),
+    );
   });
 }
