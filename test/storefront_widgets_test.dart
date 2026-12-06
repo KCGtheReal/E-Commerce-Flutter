@@ -31,6 +31,7 @@ import 'package:reset_store/screens/auth/register_screen.dart';
 import 'package:reset_store/screens/checkout/checkout_screen.dart';
 import 'package:reset_store/screens/home/home_screen.dart';
 import 'package:reset_store/screens/product/product_detail_screen.dart';
+import 'package:reset_store/screens/shell/main_shell.dart';
 import 'package:reset_store/screens/shop/shop_screen.dart';
 import 'package:reset_store/widgets/announcement_bar.dart';
 import 'package:reset_store/widgets/common_states.dart';
@@ -1095,6 +1096,65 @@ void main() {
       find.textContaining('We have sent a password reset link to your email'),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('MainShell silently refreshes cart when switching to Bag tab',
+      (tester) async {
+    var cartFetches = 0;
+    final storage = await AppStorage.create();
+    final apiClient = ApiClient(
+      storage: storage,
+      httpClient: MockClient((request) async {
+        if (request.url.path.endsWith('/api/v1/cart')) {
+          cartFetches += 1;
+          return jsonMockResponse(<String, dynamic>{
+            'cart': <String, dynamic>{
+              'currency': 'KHR',
+              'exchange_rate': 4100,
+              'item_count': cartFetches,
+              'items': const <dynamic>[],
+            },
+          });
+        }
+        if (request.url.path.endsWith('/api/v1/home')) {
+          return jsonMockResponse(<String, dynamic>{
+            'featured_categories': const <dynamic>[],
+            'new_arrivals': const <dynamic>[],
+            'best_sellers': const <dynamic>[],
+          });
+        }
+        return jsonMockResponse(<String, dynamic>{});
+      }),
+    );
+
+    final nav = AppNavigationProvider();
+    final cart = CartProvider(apiClient);
+    final auth = AuthProvider(apiClient: apiClient, storage: storage);
+    final settings = AppSettingsProvider(storage);
+    final bootstrap = BootstrapProvider(apiClient);
+
+    await tester.pumpWidget(
+      await _wrapApp(
+        apiClient: apiClient,
+        storage: storage,
+        navProvider: nav,
+        cartProvider: cart,
+        authProvider: auth,
+        settingsProvider: settings,
+        bootstrapProvider: bootstrap,
+        wrapInScaffold: false,
+        child: const MainShell(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(cartFetches, 0);
+    nav.selectTab(2);
+    await tester.pumpAndSettle();
+
+    expect(cartFetches, 1);
+    expect(cart.itemCount, 1);
     expect(tester.takeException(), isNull);
   });
 }

@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/app_navigation_provider.dart';
 import '../../providers/app_settings_provider.dart';
+import '../../providers/cart_provider.dart';
 import '../../widgets/reset_scaffold.dart';
 import '../account/account_hub_screen.dart';
 import '../cart/cart_screen.dart';
@@ -18,6 +21,7 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   final Set<int> _mountedTabs = <int>{0};
+  int? _lastTabIndex;
 
   @override
   Widget build(BuildContext context) {
@@ -25,6 +29,18 @@ class _MainShellState extends State<MainShell> {
       (nav) => nav.tabIndex,
     );
     _mountedTabs.add(tabIndex);
+    if (_lastTabIndex != tabIndex) {
+      final previous = _lastTabIndex;
+      _lastTabIndex = tabIndex;
+      if (previous != null && tabIndex == 2) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) {
+            return;
+          }
+          unawaited(context.read<CartProvider>().refreshCart(silent: true));
+        });
+      }
+    }
     final strings = context.watch<AppSettingsProvider>().strings;
 
     final tabTitle = switch (tabIndex) {

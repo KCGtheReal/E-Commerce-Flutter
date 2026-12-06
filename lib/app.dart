@@ -168,14 +168,31 @@ class _ResetMaterialApp extends StatefulWidget {
   State<_ResetMaterialApp> createState() => _ResetMaterialAppState();
 }
 
-class _ResetMaterialAppState extends State<_ResetMaterialApp> {
+class _ResetMaterialAppState extends State<_ResetMaterialApp>
+    with WidgetsBindingObserver {
   String? _pendingOrderNavigation;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.autoInitialize) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _initializeApp());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        widget.autoInitialize &&
+        mounted) {
+      unawaited(context.read<CartProvider>().refreshCart(silent: true));
     }
   }
 
