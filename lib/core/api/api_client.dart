@@ -524,6 +524,29 @@ class ApiClient {
     return res;
   }
 
+  Future<AuthResponse> loginWithFirebase({
+    required String idToken,
+    String? name,
+    String? phone,
+    String? deviceName,
+  }) async {
+    final json = await _requestJson(
+      'POST',
+      ApiEndpoints.authFirebaseLogin,
+      body: <String, dynamic>{
+        'id_token': idToken.trim(),
+        if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+        if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+        'device_name': (deviceName != null && deviceName.trim().isNotEmpty)
+            ? deviceName.trim()
+            : 'flutter-app',
+      },
+    );
+    final res = AuthResponse.fromJson(json);
+    await _persistAuthResponse(res);
+    return res;
+  }
+
   Future<String> logout() async {
     try {
       final json = await _requestJson('POST', ApiEndpoints.authLogout);
@@ -588,6 +611,31 @@ class ApiClient {
     final res = UpdateProfileResponse.fromJson(json);
     await storage.setUserJson(res.user.toJson());
     return res;
+  }
+
+  Future<void> registerFcmToken({
+    required String token,
+    required String platform,
+    String? deviceName,
+  }) async {
+    await _requestJson(
+      'POST',
+      ApiEndpoints.accountFcmToken,
+      body: <String, dynamic>{
+        'token': token.trim(),
+        'platform': platform.trim(),
+        if (deviceName != null && deviceName.trim().isNotEmpty)
+          'device_name': deviceName.trim(),
+      },
+    );
+  }
+
+  Future<void> removeFcmToken(String token) async {
+    await _requestJson(
+      'DELETE',
+      ApiEndpoints.accountFcmToken,
+      body: <String, dynamic>{'token': token.trim()},
+    );
   }
 
   Future<AccountOrdersResponse> getOrders({

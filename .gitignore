@@ -36,6 +36,7 @@ migrate_working_dir/
 
 # Android & iOS local/generated artifacts
 /android/.gradle/
+/android/build/
 /android/local.properties
 /android/key.properties
 /ios/Pods/

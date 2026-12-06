@@ -226,6 +226,105 @@ class PaymentDto {
   }
 }
 
+class OrderStatusMetadata {
+  OrderStatusMetadata._();
+
+  static String label(String status, {String locale = 'en'}) {
+    final isKm = locale == 'km';
+    switch (status) {
+      case 'pending_payment':
+        return isKm ? 'រង់ចាំការទូទាត់' : 'Pending Payment';
+      case 'paid':
+        return isKm ? 'បានទូទាត់រួចរាល់' : 'Payment Confirmed';
+      case 'packed':
+        return isKm ? 'បានវេចខ្ចប់រួចរាល់' : 'Packed & Ready';
+      case 'shipped':
+        return isKm ? 'កំពុងដឹកជញ្ជូន' : 'Shipped / In Transit';
+      case 'delivered':
+        return isKm ? 'បានប្រគល់ទំនិញជោគជ័យ' : 'Delivered';
+      case 'cancelled':
+        return isKm ? 'បានបោះបង់' : 'Cancelled';
+      case 'expired':
+        return isKm ? 'បានផុតកំណត់' : 'Expired';
+      case 'refunded':
+        return isKm ? 'បានបង្វិលប្រាក់សងវិញ' : 'Refunded';
+      default:
+        return status.isEmpty
+            ? ''
+            : status[0].toUpperCase() + status.substring(1);
+    }
+  }
+
+  static String color(String status) {
+    switch (status) {
+      case 'pending_payment':
+        return 'warning';
+      case 'paid':
+      case 'delivered':
+        return 'success';
+      case 'packed':
+        return 'info';
+      case 'shipped':
+        return 'primary';
+      case 'cancelled':
+      case 'expired':
+      case 'refunded':
+        return 'danger';
+      default:
+        return 'gray';
+    }
+  }
+
+  static bool canPayNow(String status) =>
+      status == 'pending_payment' || status == 'expired';
+
+  static List<OrderStatusStepDto> buildTimeline({
+    required String status,
+    required String createdAt,
+    String? paidAt,
+    String? updatedAt,
+    String? shippedAt,
+    String? deliveredAt,
+    String locale = 'en',
+  }) {
+    const ranks = <String, int>{
+      'pending_payment': 0,
+      'paid': 1,
+      'packed': 2,
+      'shipped': 3,
+      'delivered': 4,
+    };
+    final currentRank = ranks[status] ?? -1;
+    final isNormalFlow = currentRank >= 0;
+
+    final steps = <({String key, int rank, String? timestamp})>[
+      (key: 'pending_payment', rank: 0, timestamp: createdAt),
+      (key: 'paid', rank: 1, timestamp: paidAt),
+      (
+        key: 'packed',
+        rank: 2,
+        timestamp: currentRank >= 2 ? updatedAt : null,
+      ),
+      (key: 'shipped', rank: 3, timestamp: shippedAt),
+      (key: 'delivered', rank: 4, timestamp: deliveredAt),
+    ];
+
+    return steps
+        .map(
+          (step) => OrderStatusStepDto(
+            key: step.key,
+            label: label(step.key, locale: locale),
+            completed: isNormalFlow &&
+                (step.rank < currentRank ||
+                    (currentRank == 4 && step.rank == 4)),
+            active: isNormalFlow && step.rank == currentRank,
+            timestamp: step.timestamp,
+          ),
+        )
+        .toList();
+  }
+}
+
 class OrderSummaryDto {
   const OrderSummaryDto({
     required this.id,
@@ -320,6 +419,46 @@ class OrderSummaryDto {
       createdAt: asString(json['created_at']),
       formattedCreatedAt: asString(json['formatted_created_at']),
       paidAt: asNullableString(json['paid_at']),
+    );
+  }
+
+  OrderSummaryDto mergeFirestoreSnapshot(
+    Map<String, dynamic> doc, {
+    String locale = 'en',
+  }) {
+    final nextStatus = asNullableString(doc['status']) ?? status;
+    final nextPaidAt =
+        doc.containsKey('paid_at') ? asNullableString(doc['paid_at']) : paidAt;
+    return OrderSummaryDto(
+      id: id,
+      number: number,
+      status: nextStatus,
+      statusLabel: OrderStatusMetadata.label(nextStatus, locale: locale),
+      statusColor: OrderStatusMetadata.color(nextStatus),
+      currency: currency,
+      exchangeRate: exchangeRate,
+      subtotalCents: subtotalCents,
+      formattedSubtotal: formattedSubtotal,
+      discountCents: discountCents,
+      formattedDiscount: formattedDiscount,
+      discountCode: discountCode,
+      shippingFeeCents: shippingFeeCents,
+      formattedShipping: formattedShipping,
+      shippingMethod: shippingMethod,
+      totalCents: totalCents,
+      formattedTotal: formattedTotal,
+      totalChargedCurrencyAmount: totalChargedCurrencyAmount,
+      formattedChargedTotal: formattedChargedTotal,
+      equivalentKhrAmount: equivalentKhrAmount,
+      formattedEquivalentKhr: formattedEquivalentKhr,
+      equivalentUsdAmount: equivalentUsdAmount,
+      formattedEquivalentUsd: formattedEquivalentUsd,
+      itemsCount: itemsCount,
+      previewItemNames: previewItemNames,
+      canPayNow: OrderStatusMetadata.canPayNow(nextStatus),
+      createdAt: createdAt,
+      formattedCreatedAt: formattedCreatedAt,
+      paidAt: nextPaidAt,
     );
   }
 }
@@ -443,6 +582,83 @@ class OrderDetailDto extends OrderSummaryDto {
       statusTimeline: asList(json['status_timeline'])
           .map((e) => OrderStatusStepDto.fromJson(asMap(e)))
           .toList(),
+    );
+  }
+
+  @override
+  OrderDetailDto mergeFirestoreSnapshot(
+    Map<String, dynamic> doc, {
+    String locale = 'en',
+  }) {
+    final summary = super.mergeFirestoreSnapshot(doc, locale: locale);
+    final nextTrackingNumber = doc.containsKey('tracking_number')
+        ? asNullableString(doc['tracking_number'])
+        : trackingNumber;
+    final nextShippingCarrier = doc.containsKey('shipping_carrier')
+        ? asNullableString(doc['shipping_carrier'])
+        : shippingCarrier;
+    final nextShippedAt = doc.containsKey('shipped_at')
+        ? asNullableString(doc['shipped_at'])
+        : shippedAt;
+    final nextDeliveredAt = doc.containsKey('delivered_at')
+        ? asNullableString(doc['delivered_at'])
+        : deliveredAt;
+    final nextCancelledAt = doc.containsKey('cancelled_at')
+        ? asNullableString(doc['cancelled_at'])
+        : cancelledAt;
+    final nextUpdatedAt = asNullableString(doc['updated_at']);
+
+    return OrderDetailDto(
+      id: summary.id,
+      number: summary.number,
+      status: summary.status,
+      statusLabel: summary.statusLabel,
+      statusColor: summary.statusColor,
+      currency: summary.currency,
+      exchangeRate: summary.exchangeRate,
+      subtotalCents: summary.subtotalCents,
+      formattedSubtotal: summary.formattedSubtotal,
+      discountCents: summary.discountCents,
+      formattedDiscount: summary.formattedDiscount,
+      discountCode: summary.discountCode,
+      shippingFeeCents: summary.shippingFeeCents,
+      formattedShipping: summary.formattedShipping,
+      shippingMethod: summary.shippingMethod,
+      totalCents: summary.totalCents,
+      formattedTotal: summary.formattedTotal,
+      totalChargedCurrencyAmount: summary.totalChargedCurrencyAmount,
+      formattedChargedTotal: summary.formattedChargedTotal,
+      equivalentKhrAmount: summary.equivalentKhrAmount,
+      formattedEquivalentKhr: summary.formattedEquivalentKhr,
+      equivalentUsdAmount: summary.equivalentUsdAmount,
+      formattedEquivalentUsd: summary.formattedEquivalentUsd,
+      itemsCount: summary.itemsCount,
+      previewItemNames: summary.previewItemNames,
+      canPayNow: summary.canPayNow,
+      createdAt: summary.createdAt,
+      formattedCreatedAt: summary.formattedCreatedAt,
+      paidAt: summary.paidAt,
+      email: email,
+      phone: phone,
+      shippingAddress: shippingAddress,
+      billingAddress: billingAddress,
+      trackingNumber: nextTrackingNumber,
+      shippingCarrier: nextShippingCarrier,
+      customerNotes: customerNotes,
+      shippedAt: nextShippedAt,
+      deliveredAt: nextDeliveredAt,
+      cancelledAt: nextCancelledAt,
+      items: items,
+      latestPayment: latestPayment,
+      statusTimeline: OrderStatusMetadata.buildTimeline(
+        status: summary.status,
+        createdAt: summary.createdAt,
+        paidAt: summary.paidAt,
+        updatedAt: nextUpdatedAt,
+        shippedAt: nextShippedAt,
+        deliveredAt: nextDeliveredAt,
+        locale: locale,
+      ),
     );
   }
 }

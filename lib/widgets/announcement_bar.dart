@@ -20,11 +20,20 @@ class AnnouncementBar extends StatelessWidget {
     final showDesktopControls = !AppBreakpoints.isMobile(width);
     final settings = context.watch<AppSettingsProvider>();
     final bootstrap = context.watch<BootstrapProvider>();
+    final isBannerVisible = bootstrap.isPromoBannerVisible;
+    if (!isBannerVisible && !showDesktopControls) {
+      return const SizedBox.shrink();
+    }
     final bannerText = bootstrap.announcementBanner(settings.locale);
+    final barColor = bootstrap.promoBannerBackgroundColor;
+    final bannerTextColor =
+        ThemeData.estimateBrightnessForColor(barColor) == Brightness.light
+            ? AppColors.onyxBlack
+            : AppColors.boneWhite;
 
     return Container(
       width: double.infinity,
-      color: AppColors.onyxBlack,
+      color: barColor,
       padding: EdgeInsets.symmetric(
         horizontal: showDesktopControls ? 20 : 12,
         vertical: 7,
@@ -33,22 +42,25 @@ class AnnouncementBar extends StatelessWidget {
         bottom: false,
         child: Row(
           children: <Widget>[
-            Expanded(
-              child: Text(
-                bannerText,
-                textAlign:
-                    showDesktopControls ? TextAlign.left : TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTheme.bodyStyle(
-                  locale: settings.locale,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w500,
-                  color: AppColors.boneWhite,
-                  height: settings.isKm ? 1.45 : 1.25,
+            if (isBannerVisible)
+              Expanded(
+                child: Text(
+                  bannerText,
+                  textAlign:
+                      showDesktopControls ? TextAlign.left : TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTheme.bodyStyle(
+                    locale: settings.locale,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: bannerTextColor,
+                    height: settings.isKm ? 1.45 : 1.25,
+                  ),
                 ),
-              ),
-            ),
+              )
+            else
+              const Spacer(),
             if (showDesktopControls) ...<Widget>[
               const SizedBox(width: 12),
               _MiniToggleButton(

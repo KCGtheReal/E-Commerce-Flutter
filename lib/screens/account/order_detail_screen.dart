@@ -1,22 +1,31 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/api/api_exceptions.dart';
+import '../../core/firebase/firestore_storefront_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../models/order_payment_models.dart';
 import '../../providers/app_settings_provider.dart';
+import '../../providers/auth_provider.dart';
 import '../../widgets/common_states.dart';
 import '../../widgets/reset_scaffold.dart';
 import '../invoice/tax_invoice_screen.dart';
 import '../payment/khqr_payment_screen.dart';
 
 class OrderDetailScreen extends StatefulWidget {
-  const OrderDetailScreen({super.key, required this.orderNumber});
+  const OrderDetailScreen({
+    super.key,
+    required this.orderNumber,
+    this.firestoreService,
+  });
 
   final String orderNumber;
+  final FirestoreStorefrontService? firestoreService;
 
   @override
   State<OrderDetailScreen> createState() => _OrderDetailScreenState();
@@ -27,10 +36,80 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
   bool _isLoading = true;
   String? _errorMessage;
 
+  StreamSubscription<Map<String, dynamic>?>? _orderSub;
+  Map<String, dynamic>? _latestLiveSnapshot;
+  String? _subscribedOrderKey;
+  bool _isLiveFirestoreSync = false;
+
+  FirestoreStorefrontService _resolveFirestoreService() {
+    if (widget.firestoreService != null) {
+      return widget.firestoreService!;
+    }
+    try {
+      return context.read<FirestoreStorefrontService>();
+    } catch (_) {
+      return FirestoreStorefrontService();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _loadOrder();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncFirestoreSubscription();
+  }
+
+  void _syncFirestoreSubscription() {
+    final firebaseUid = context.watch<AuthProvider>().user?.firebaseUid?.trim();
+    final firestore = _resolveFirestoreService();
+
+    if (firebaseUid == null || firebaseUid.isEmpty || !firestore.isAvailable) {
+      if (_orderSub != null || _isLiveFirestoreSync) {
+        _orderSub?.cancel();
+        _orderSub = null;
+        _subscribedOrderKey = null;
+        if (mounted) {
+          setState(() => _isLiveFirestoreSync = false);
+        }
+      }
+      return;
+    }
+
+    final key = '$firebaseUid::${widget.orderNumber}';
+    if (_subscribedOrderKey == key && _orderSub != null) {
+      return;
+    }
+
+    _orderSub?.cancel();
+    _subscribedOrderKey = key;
+    _isLiveFirestoreSync = true;
+
+    _orderSub = firestore.watchOrderByNumber(widget.orderNumber).listen(
+      (doc) {
+        if (!mounted || doc == null) {
+          return;
+        }
+        final locale = context.read<AppSettingsProvider>().locale;
+        setState(() {
+          _isLiveFirestoreSync = true;
+          _latestLiveSnapshot = doc;
+          if (_order != null) {
+            _order = _order!.mergeFirestoreSnapshot(doc, locale: locale);
+          }
+        });
+      },
+      onError: (Object error) {
+        debugPrint('Firestore order detail stream warning: $error');
+        if (mounted) {
+          setState(() => _isLiveFirestoreSync = false);
+        }
+      },
+    );
   }
 
   Future<void> _loadOrder() async {
@@ -39,14 +118,21 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
       _errorMessage = null;
     });
     try {
-      final order = await context.read<ApiClient>().getOrderDetail(
+      final fetchedOrder = await context.read<ApiClient>().getOrderDetail(
             widget.orderNumber,
           );
       if (!mounted) {
         return;
       }
+      final locale = context.read<AppSettingsProvider>().locale;
+      final merged = _latestLiveSnapshot != null
+          ? fetchedOrder.mergeFirestoreSnapshot(
+              _latestLiveSnapshot!,
+              locale: locale,
+            )
+          : fetchedOrder;
       setState(() {
-        _order = order;
+        _order = merged;
         _isLoading = false;
       });
     } on ApiException catch (e) {
@@ -58,6 +144,12 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         _isLoading = false;
       });
     }
+  }
+
+  @override
+  void dispose() {
+    _orderSub?.cancel();
+    super.dispose();
   }
 
   @override
@@ -136,9 +228,24 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                                             ),
                                           ],
                                         ),
-                                        SemanticStatusBadge(
-                                          label: order.statusLabel,
-                                          colorKey: order.statusColor,
+                                        Wrap(
+                                          spacing: 8,
+                                          runSpacing: 6,
+                                          crossAxisAlignment:
+                                              WrapCrossAlignment.center,
+                                          children: <Widget>[
+                                            if (_isLiveFirestoreSync)
+                                              SemanticStatusBadge(
+                                                label: strings.get(
+                                                  'live_firestore_sync',
+                                                ),
+                                                colorKey: 'success',
+                                              ),
+                                            SemanticStatusBadge(
+                                              label: order.statusLabel,
+                                              colorKey: order.statusColor,
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),

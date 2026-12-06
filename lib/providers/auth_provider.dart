@@ -1,7 +1,11 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
 import 'package:flutter/foundation.dart';
 
 import '../core/api/api_client.dart';
 import '../core/api/api_exceptions.dart';
+import '../core/firebase/firebase_auth_service.dart';
 import '../core/storage/app_storage.dart';
 import '../models/auth_account_models.dart';
 import 'cart_provider.dart';
@@ -13,10 +17,16 @@ class AuthProvider extends ChangeNotifier {
     required AppStorage storage,
     CartProvider? cartProvider,
     WishlistProvider? wishlistProvider,
+    FirebaseAuthService? firebaseAuthService,
+    Future<void> Function()? onBeforeLogout,
+    Future<void> Function(UserDto? user)? onAuthSessionChanged,
   })  : _apiClient = apiClient,
         _storage = storage,
         _cartProvider = cartProvider,
-        _wishlistProvider = wishlistProvider {
+        _wishlistProvider = wishlistProvider,
+        _firebaseAuthService = firebaseAuthService ?? FirebaseAuthService(),
+        _onBeforeLogout = onBeforeLogout,
+        _onAuthSessionChanged = onAuthSessionChanged {
     _token = _storage.getAuthToken();
     final cachedUser = _storage.getUserJson();
     if (cachedUser != null && _token != null) {
@@ -26,47 +36,56 @@ class AuthProvider extends ChangeNotifier {
 
   final ApiClient _apiClient;
   final AppStorage _storage;
+  final FirebaseAuthService _firebaseAuthService;
   CartProvider? _cartProvider;
   WishlistProvider? _wishlistProvider;
+  Future<void> Function()? _onBeforeLogout;
+  Future<void> Function(UserDto? user)? _onAuthSessionChanged;
 
   UserDto? _user;
   String? _token;
   bool _isLoading = false;
   bool _isInitialized = false;
+  bool _disposed = false;
 
   UserDto? get user => _user;
   String? get token => _token;
   bool get isAuthenticated => _token != null && _user != null;
   bool get isLoading => _isLoading;
   bool get isInitialized => _isInitialized;
+  bool get isFirebaseAuthAvailable => _firebaseAuthService.isAvailable;
 
   void attachDependencies({
     CartProvider? cartProvider,
     WishlistProvider? wishlistProvider,
+    Future<void> Function()? onBeforeLogout,
+    Future<void> Function(UserDto? user)? onAuthSessionChanged,
   }) {
     _cartProvider = cartProvider ?? _cartProvider;
     _wishlistProvider = wishlistProvider ?? _wishlistProvider;
+    _onBeforeLogout = onBeforeLogout ?? _onBeforeLogout;
+    _onAuthSessionChanged = onAuthSessionChanged ?? _onAuthSessionChanged;
   }
 
   void hydrateFromBootstrap(UserDto? bootstrapUser) {
     if (_token != null && bootstrapUser != null) {
       _user = bootstrapUser;
       _storage.setUserJson(bootstrapUser.toJson());
-      notifyListeners();
+      _safeNotify();
     } else if (bootstrapUser == null && _token != null) {
       // Token expired or invalid on server
       _token = null;
       _user = null;
       _storage.clearAuth();
       _wishlistProvider?.clear();
-      notifyListeners();
+      _safeNotify();
     }
   }
 
   Future<void> init({bool skipUserRefresh = false}) async {
     if (_token == null) {
       _isInitialized = true;
-      notifyListeners();
+      _safeNotify();
       return;
     }
     try {
@@ -75,13 +94,16 @@ class AuthProvider extends ChangeNotifier {
         _user = fetchedUser;
       }
       await _wishlistProvider?.loadWishlist(silent: true);
+      if (isAuthenticated) {
+        await _notifySessionChanged(_user);
+      }
     } on ApiException catch (e) {
       if (e.isUnauthenticated) {
         await handleUnauthorized();
       }
     } finally {
       _isInitialized = true;
-      notifyListeners();
+      _safeNotify();
     }
   }
 
@@ -90,63 +112,216 @@ class AuthProvider extends ChangeNotifier {
     required String password,
   }) async {
     _isLoading = true;
-    notifyListeners();
+    _safeNotify();
+    final normalizedEmail = email.trim();
     try {
-      final res = await _apiClient.login(
-        LoginRequest(email: email.trim(), password: password),
-      );
+      AuthResponse res;
+
+      if (_firebaseAuthService.isAvailable) {
+        res = await _loginWithFirebasePrimary(
+          email: normalizedEmail,
+          password: password,
+        );
+      } else {
+        res = await _apiClient.login(
+          LoginRequest(email: normalizedEmail, password: password),
+        );
+      }
+
       _token = res.token;
       _user = res.user;
       _cartProvider?.hydrateFromPayload(res.cart);
       await _wishlistProvider?.loadWishlist(silent: true);
+      await _notifySessionChanged(_user);
       return res;
     } finally {
       _isLoading = false;
-      notifyListeners();
+      _safeNotify();
+    }
+  }
+
+  Future<AuthResponse> _loginWithFirebasePrimary({
+    required String email,
+    required String password,
+  }) async {
+    try {
+      await _firebaseAuthService.signInWithEmailAndPassword(email, password);
+      final idToken = await _firebaseAuthService.getIdToken();
+      if (idToken != null && idToken.trim().isNotEmpty) {
+        try {
+          return await _apiClient.loginWithFirebase(idToken: idToken);
+        } on ApiException catch (e) {
+          if (e.isNotFound) {
+            return _apiClient.login(
+              LoginRequest(
+                email: email,
+                password: password,
+                firebaseIdToken: idToken,
+              ),
+            );
+          }
+          rethrow;
+        }
+      }
+      return _apiClient.login(
+        LoginRequest(email: email, password: password),
+      );
+    } on FirebaseAuthException catch (e) {
+      if (_shouldFallbackToLaravelLogin(e.code)) {
+        final res = await _apiClient.login(
+          LoginRequest(email: email, password: password),
+        );
+        if (res.user.firebaseUid == null || res.user.firebaseUid!.isEmpty) {
+          unawaited(
+            _bestEffortLinkFirebaseAccount(
+              email: email,
+              password: password,
+              displayName: res.user.name,
+            ),
+          );
+        }
+        return res;
+      }
+      throw _mapFirebaseAuthException(e);
+    }
+  }
+
+  bool _shouldFallbackToLaravelLogin(String code) {
+    switch (code) {
+      case 'user-not-found':
+      case 'invalid-credential':
+      case 'invalid-login-credentials':
+      case 'wrong-password':
+      case 'operation-not-allowed':
+      case 'network-request-failed':
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  Future<void> _bestEffortLinkFirebaseAccount({
+    required String email,
+    required String password,
+    required String displayName,
+  }) async {
+    try {
+      await _firebaseAuthService.createUserWithEmailAndPassword(
+        email,
+        password,
+        displayName: displayName,
+      );
+      final idToken = await _firebaseAuthService.getIdToken();
+      if (idToken != null && idToken.trim().isNotEmpty) {
+        final linked = await _apiClient.loginWithFirebase(idToken: idToken);
+        if (!_disposed &&
+            isAuthenticated &&
+            _user?.email.toLowerCase() == email.toLowerCase()) {
+          _token = linked.token;
+          _user = linked.user;
+          _safeNotify();
+        }
+      }
+    } catch (e) {
+      debugPrint('Best-effort Firebase Auth account link skipped: $e');
     }
   }
 
   Future<AuthResponse> register(RegisterRequest request) async {
     _isLoading = true;
-    notifyListeners();
+    _safeNotify();
+    var createdFirebaseUser = false;
     try {
-      final res = await _apiClient.register(request);
+      var effectiveRequest = request;
+      if (_firebaseAuthService.isAvailable) {
+        try {
+          await _firebaseAuthService.createUserWithEmailAndPassword(
+            request.email.trim(),
+            request.password,
+            displayName: request.name.trim(),
+          );
+          createdFirebaseUser = true;
+          final idToken = await _firebaseAuthService.getIdToken();
+          if (idToken != null && idToken.trim().isNotEmpty) {
+            effectiveRequest = request.copyWith(firebaseIdToken: idToken);
+          }
+        } on FirebaseAuthException catch (e) {
+          throw _mapFirebaseAuthException(e, isRegistration: true);
+        }
+      }
+
+      late final AuthResponse res;
+      try {
+        res = await _apiClient.register(effectiveRequest);
+      } catch (e) {
+        if (createdFirebaseUser) {
+          try {
+            await _firebaseAuthService.deleteCurrentUser();
+          } catch (rollbackError) {
+            debugPrint('Firebase Auth registration rollback skipped: $rollbackError');
+          }
+        }
+        rethrow;
+      }
+
       _token = res.token;
       _user = res.user;
       _cartProvider?.hydrateFromPayload(res.cart);
       await _wishlistProvider?.loadWishlist(silent: true);
+      await _notifySessionChanged(_user);
       return res;
     } finally {
       _isLoading = false;
-      notifyListeners();
+      _safeNotify();
     }
   }
 
   Future<void> logout() async {
     _isLoading = true;
-    notifyListeners();
+    _safeNotify();
     try {
-      await _apiClient.logout();
-    } catch (_) {
-      await _storage.clearAuth();
+      try {
+        await _onBeforeLogout?.call();
+      } catch (e) {
+        debugPrint('Pre-logout callback skipped: $e');
+      }
+      try {
+        await _apiClient.logout();
+      } catch (_) {
+        await _storage.clearAuth();
+      }
+      try {
+        await _firebaseAuthService.signOut();
+      } catch (e) {
+        debugPrint('Firebase Auth signOut skipped: $e');
+      }
     } finally {
       _token = null;
       _user = null;
       _wishlistProvider?.clear();
       _isLoading = false;
-      notifyListeners();
+      _safeNotify();
     }
+    await _notifySessionChanged(null);
     await _cartProvider?.refreshCart(silent: true);
   }
 
   Future<ForgotPasswordResponse> forgotPassword(String email) async {
     _isLoading = true;
-    notifyListeners();
+    _safeNotify();
+    final normalized = email.trim();
     try {
-      return await _apiClient.forgotPassword(email);
+      if (_firebaseAuthService.isAvailable) {
+        try {
+          await _firebaseAuthService.sendPasswordResetEmail(normalized);
+        } catch (e) {
+          debugPrint('Firebase password reset skipped: $e');
+        }
+      }
+      return await _apiClient.forgotPassword(normalized);
     } finally {
       _isLoading = false;
-      notifyListeners();
+      _safeNotify();
     }
   }
 
@@ -155,7 +330,7 @@ class AuthProvider extends ChangeNotifier {
     String? phone,
   }) async {
     _isLoading = true;
-    notifyListeners();
+    _safeNotify();
     try {
       final res = await _apiClient.updateProfile(
         UpdateProfileRequest(name: name.trim(), phone: phone?.trim()),
@@ -164,18 +339,18 @@ class AuthProvider extends ChangeNotifier {
       return res;
     } finally {
       _isLoading = false;
-      notifyListeners();
+      _safeNotify();
     }
   }
 
   Future<String> updatePassword(UpdatePasswordRequest request) async {
     _isLoading = true;
-    notifyListeners();
+    _safeNotify();
     try {
       return await _apiClient.updatePassword(request);
     } finally {
       _isLoading = false;
-      notifyListeners();
+      _safeNotify();
     }
   }
 
@@ -183,7 +358,96 @@ class AuthProvider extends ChangeNotifier {
     _token = null;
     _user = null;
     await _storage.clearAuth();
+    try {
+      await _firebaseAuthService.signOut();
+    } catch (e) {
+      debugPrint('Firebase signOut on 401 skipped: $e');
+    }
     _wishlistProvider?.clear();
-    notifyListeners();
+    _safeNotify();
+    await _notifySessionChanged(null);
+  }
+
+  Future<void> _notifySessionChanged(UserDto? user) async {
+    try {
+      await _onAuthSessionChanged?.call(user);
+    } catch (e) {
+      debugPrint('Auth session change hook skipped: $e');
+    }
+  }
+
+  ApiException _mapFirebaseAuthException(
+    FirebaseAuthException exception, {
+    bool isRegistration = false,
+  }) {
+    switch (exception.code) {
+      case 'invalid-email':
+        return const ApiException(
+          statusCode: 422,
+          code: 'VALIDATION_ERROR',
+          message: 'Please enter a valid email address.',
+          errors: <String, List<String>>{
+            'email': <String>['Please enter a valid email address.'],
+          },
+        );
+      case 'email-already-in-use':
+        return const ApiException(
+          statusCode: 422,
+          code: 'VALIDATION_ERROR',
+          message: 'An account with this email already exists.',
+          errors: <String, List<String>>{
+            'email': <String>['An account with this email already exists.'],
+          },
+        );
+      case 'weak-password':
+        return const ApiException(
+          statusCode: 422,
+          code: 'VALIDATION_ERROR',
+          message: 'Password must be at least 8 characters.',
+          errors: <String, List<String>>{
+            'password': <String>['Password must be at least 8 characters.'],
+          },
+        );
+      case 'too-many-requests':
+        return const ApiException(
+          statusCode: 429,
+          code: 'RATE_LIMITED',
+          message:
+              'Too many authentication attempts. Please wait a moment and try again.',
+        );
+      case 'user-disabled':
+        return const ApiException(
+          statusCode: 403,
+          code: 'ACCOUNT_DISABLED',
+          message:
+              'This account has been disabled. Please contact customer support.',
+        );
+      case 'network-request-failed':
+        return ApiException(
+          statusCode: 0,
+          code: 'NETWORK_ERROR',
+          message: sanitizeNetworkErrorMessage(''),
+        );
+      default:
+        return ApiException(
+          statusCode: 422,
+          code: isRegistration ? 'REGISTRATION_FAILED' : 'AUTH_FAILED',
+          message: isRegistration
+              ? 'Unable to create your account right now. Please review your details and try again.'
+              : 'Unable to sign in with those credentials. Please try again.',
+        );
+    }
+  }
+
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }

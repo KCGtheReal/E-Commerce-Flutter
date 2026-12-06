@@ -1,10 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 
 import '../core/api/api_client.dart';
 import '../core/api/api_exceptions.dart';
+import '../core/firebase/firebase_remote_config_service.dart';
 import '../core/firebase/firestore_storefront_service.dart';
+import '../core/theme/app_tokens.dart';
+import '../core/utils/color_helpers.dart';
 import '../models/bootstrap_page_models.dart';
 import '../models/catalog_models.dart';
 
@@ -12,15 +15,23 @@ class BootstrapProvider extends ChangeNotifier {
   BootstrapProvider(
     this._apiClient, {
     FirestoreStorefrontService? firestoreService,
-  }) : _firestoreService = firestoreService ?? FirestoreStorefrontService();
+    FirebaseRemoteConfigService? remoteConfigService,
+  })  : _firestoreService = firestoreService ?? FirestoreStorefrontService(),
+        _remoteConfigService =
+            remoteConfigService ?? FirebaseRemoteConfigService(),
+        _ownsRemoteConfigService = remoteConfigService == null;
 
   final ApiClient _apiClient;
   final FirestoreStorefrontService _firestoreService;
+  final FirebaseRemoteConfigService _remoteConfigService;
+  final bool _ownsRemoteConfigService;
 
   StreamSubscription<Map<String, dynamic>>? _firestoreSettingsSub;
   StreamSubscription<List<Map<String, dynamic>>>? _firestoreProductsSub;
   Map<String, dynamic> _firestoreSettings = const <String, dynamic>{};
   int? _firestorePublishedProductCount;
+  bool _remoteConfigInitStarted = false;
+  bool _disposed = false;
 
   static const List<String> defaultCambodiaProvinces = <String>[
     'Phnom Penh',
@@ -64,7 +75,15 @@ class BootstrapProvider extends ChangeNotifier {
   List<PageSummaryDto> get pages => _data?.pages ?? const <PageSummaryDto>[];
 
   bool get isFirestoreLive => _firestoreService.isAvailable;
+  bool get isRemoteConfigLive => _remoteConfigService.isAvailable;
   int? get firestorePublishedProductCount => _firestorePublishedProductCount;
+
+  bool get isPromoBannerVisible => _remoteConfigService.promoBannerEnabled;
+
+  Color get promoBannerBackgroundColor => parseHexColor(
+        _remoteConfigService.promoBannerBgHex,
+        fallback: AppColors.onyxBlack,
+      );
 
   int get exchangeRate =>
       _parsePositiveInt(_firestoreSettings['exchange_rate']) ??
@@ -87,6 +106,18 @@ class BootstrapProvider extends ChangeNotifier {
   }
 
   String announcementBanner(String locale) {
+    final remoteConfig = _remoteConfigService.currentConfig;
+    if (locale == 'km' &&
+        remoteConfig.hasRemoteBannerKm &&
+        remoteConfig.bannerKm.isNotEmpty) {
+      return remoteConfig.bannerKm;
+    }
+    if (locale == 'en' &&
+        remoteConfig.hasRemoteBannerEn &&
+        remoteConfig.bannerEn.isNotEmpty) {
+      return remoteConfig.bannerEn;
+    }
+
     final liveKm = _firestoreSettings['announcement_banner_km']?.toString();
     final liveEn = _firestoreSettings['announcement_banner_en']?.toString();
     if (locale == 'km' && liveKm != null && liveKm.isNotEmpty) {
@@ -98,9 +129,7 @@ class BootstrapProvider extends ChangeNotifier {
 
     final s = _data?.settings;
     if (s == null) {
-      return locale == 'km'
-          ? 'ដឹកជញ្ជូនឥតគិតថ្លៃទូទាំងប្រទេសសម្រាប់ការបញ្ជាទិញចាប់ពី 200,000 ៛ • ទូទាត់ភ្លាមៗតាមបាគង KHQR'
-          : 'Free nationwide delivery on orders over 200,000 ៛ • Instant Bakong KHQR Checkout';
+      return locale == 'km' ? remoteConfig.bannerKm : remoteConfig.bannerEn;
     }
     if (locale == 'km' && s.announcementBannerKm.isNotEmpty) {
       return s.announcementBannerKm;
@@ -111,12 +140,29 @@ class BootstrapProvider extends ChangeNotifier {
     return s.announcementBanner;
   }
 
+  Future<void> initRemoteConfig() async {
+    if (_remoteConfigInitStarted) {
+      return;
+    }
+    _remoteConfigInitStarted = true;
+    await _remoteConfigService.initialize(
+      onUpdated: () {
+        if (!_disposed) {
+          notifyListeners();
+        }
+      },
+    );
+  }
+
   Future<BootstrapResponse?> loadBootstrap({bool silent = false}) async {
     _startFirestoreListenersIfNeeded();
+    if (!_remoteConfigInitStarted) {
+      unawaited(initRemoteConfig());
+    }
     if (!silent) {
       _isLoading = true;
       _errorMessage = null;
-      notifyListeners();
+      _safeNotify();
     }
     try {
       await _apiClient.resolveRuntimeEndpointsIfNeeded(
@@ -135,7 +181,7 @@ class BootstrapProvider extends ChangeNotifier {
       return null;
     } finally {
       _isLoading = false;
-      notifyListeners();
+      _safeNotify();
     }
   }
 
@@ -149,7 +195,7 @@ class BootstrapProvider extends ChangeNotifier {
           return;
         }
         _firestoreSettings = settingsMap;
-        notifyListeners();
+        _safeNotify();
       },
       onError: (Object error) {
         debugPrint('Firestore settings stream warning: $error');
@@ -159,7 +205,7 @@ class BootstrapProvider extends ChangeNotifier {
         _firestoreService.watchPublishedProducts().listen(
       (products) {
         _firestorePublishedProductCount = products.length;
-        notifyListeners();
+        _safeNotify();
       },
       onError: (Object error) {
         debugPrint('Firestore products stream warning: $error');
@@ -183,10 +229,20 @@ class BootstrapProvider extends ChangeNotifier {
     return null;
   }
 
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
+    _disposed = true;
     _firestoreSettingsSub?.cancel();
     _firestoreProductsSub?.cancel();
+    if (_ownsRemoteConfigService) {
+      _remoteConfigService.dispose();
+    }
     super.dispose();
   }
 }

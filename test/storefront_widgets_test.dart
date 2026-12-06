@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +9,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:reset_store/core/api/api_client.dart';
+import 'package:reset_store/core/firebase/firebase_remote_config_service.dart';
+import 'package:reset_store/core/firebase/firestore_storefront_service.dart';
 import 'package:reset_store/core/storage/app_storage.dart';
 import 'package:reset_store/core/theme/app_theme.dart';
 import 'package:reset_store/core/theme/app_tokens.dart';
@@ -17,14 +21,46 @@ import 'package:reset_store/providers/auth_provider.dart';
 import 'package:reset_store/providers/bootstrap_provider.dart';
 import 'package:reset_store/providers/cart_provider.dart';
 import 'package:reset_store/providers/wishlist_provider.dart';
+import 'package:reset_store/screens/account/order_detail_screen.dart';
+import 'package:reset_store/screens/account/orders_screen.dart';
 import 'package:reset_store/screens/checkout/checkout_screen.dart';
 import 'package:reset_store/screens/home/home_screen.dart';
 import 'package:reset_store/screens/product/product_detail_screen.dart';
 import 'package:reset_store/screens/shop/shop_screen.dart';
+import 'package:reset_store/widgets/announcement_bar.dart';
 import 'package:reset_store/widgets/common_states.dart';
 import 'package:reset_store/widgets/reset_scaffold.dart';
 import 'package:reset_store/widgets/search_modal.dart';
 import 'test_helpers.dart';
+
+class _FakeFirestoreStorefrontService extends FirestoreStorefrontService {
+  _FakeFirestoreStorefrontService({
+    required this.ordersController,
+    required this.orderDetailController,
+  });
+
+  final StreamController<List<Map<String, dynamic>>> ordersController;
+  final StreamController<Map<String, dynamic>?> orderDetailController;
+
+  @override
+  bool get isAvailable => true;
+
+  @override
+  Stream<Map<String, dynamic>> watchPublicSettings() =>
+      const Stream<Map<String, dynamic>>.empty();
+
+  @override
+  Stream<List<Map<String, dynamic>>> watchPublishedProducts() =>
+      const Stream<List<Map<String, dynamic>>>.empty();
+
+  @override
+  Stream<List<Map<String, dynamic>>> watchCustomerOrders(String firebaseUid) =>
+      ordersController.stream;
+
+  @override
+  Stream<Map<String, dynamic>?> watchOrderByNumber(String orderNumber) =>
+      orderDetailController.stream;
+}
 
 Future<Widget> _wrapApp({
   required ApiClient apiClient,
@@ -33,6 +69,8 @@ Future<Widget> _wrapApp({
   CartProvider? cartProvider,
   AppNavigationProvider? navProvider,
   AppSettingsProvider? settingsProvider,
+  BootstrapProvider? bootstrapProvider,
+  AuthProvider? authProvider,
   Brightness brightness = Brightness.light,
   String locale = 'en',
   bool wrapInScaffold = true,
@@ -40,18 +78,19 @@ Future<Widget> _wrapApp({
   final cart = cartProvider ?? CartProvider(apiClient);
   final nav = navProvider ?? AppNavigationProvider();
   final settings = settingsProvider ?? AppSettingsProvider(storage);
+  final bootstrap = bootstrapProvider ?? BootstrapProvider(apiClient);
+  final auth =
+      authProvider ?? AuthProvider(apiClient: apiClient, storage: storage);
   return MultiProvider(
     providers: [
       Provider<AppStorage>.value(value: storage),
       Provider<ApiClient>.value(value: apiClient),
       ChangeNotifierProvider<AppNavigationProvider>.value(value: nav),
       ChangeNotifierProvider<AppSettingsProvider>.value(value: settings),
-      ChangeNotifierProvider(create: (_) => BootstrapProvider(apiClient)),
+      ChangeNotifierProvider<BootstrapProvider>.value(value: bootstrap),
       ChangeNotifierProvider<CartProvider>.value(value: cart),
       ChangeNotifierProvider(create: (_) => WishlistProvider(apiClient)),
-      ChangeNotifierProvider(
-        create: (_) => AuthProvider(apiClient: apiClient, storage: storage),
-      ),
+      ChangeNotifierProvider<AuthProvider>.value(value: auth),
     ],
     child: MaterialApp(
       theme: AppTheme.build(brightness: brightness, locale: locale),
@@ -694,5 +733,269 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('មិនអាចភ្ជាប់ទៅហាងបានទេ'), findsOneWidget);
     expect(find.text('ព្យាយាមម្តងទៀត'), findsOneWidget);
+  });
+
+  testWidgets(
+      'AnnouncementBar respects Firebase Remote Config visibility, custom EN/KM banners, and background color',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final storage = await AppStorage.create();
+    final apiClient = ApiClient(
+      storage: storage,
+      httpClient: MockClient((_) async => jsonMockResponse(<String, dynamic>{})),
+    );
+    final remoteConfig = FirebaseRemoteConfigService(
+      overrideConfig: const PromoBannerConfig(
+        enabled: true,
+        bannerEn: 'FLASH DROP — 15% OFF HOODIES',
+        bannerKm: 'ប្រម៉ូសិនពិសេស — បញ្ចុះតម្លៃ 15%',
+        backgroundHex: '#E65100',
+        hasRemoteEnabled: true,
+        hasRemoteBannerEn: true,
+        hasRemoteBannerKm: true,
+        hasRemoteBackgroundHex: true,
+      ),
+    );
+    final bootstrap = BootstrapProvider(
+      apiClient,
+      remoteConfigService: remoteConfig,
+    );
+    final settings = AppSettingsProvider(storage);
+
+    await tester.pumpWidget(
+      await _wrapApp(
+        apiClient: apiClient,
+        storage: storage,
+        settingsProvider: settings,
+        bootstrapProvider: bootstrap,
+        child: AnnouncementBar(onSettingsChanged: () {}),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('FLASH DROP — 15% OFF HOODIES'), findsOneWidget);
+    final container = tester.widget<Container>(find.byType(Container).first);
+    expect(container.color, AppColors.terracotta);
+
+    // Switch to Khmer
+    await settings.setLocale('km');
+    await tester.pump();
+    expect(find.text('ប្រម៉ូសិនពិសេស — បញ្ចុះតម្លៃ 15%'), findsOneWidget);
+
+    // Disable promo banner via Remote Config -> hides on mobile cleanly
+    remoteConfig.setTestConfig(
+      const PromoBannerConfig(
+        enabled: false,
+        bannerEn: 'Hidden',
+        bannerKm: 'Hidden KM',
+        backgroundHex: '#111111',
+        hasRemoteEnabled: true,
+      ),
+    );
+    await settings.setLocale('en');
+    await tester.pump();
+    expect(find.text('Hidden'), findsNothing);
+    expect(find.byType(Container), findsNothing);
+
+    // On Desktop (1440x900), bar remains for controls while promo text stays hidden
+    tester.view.physicalSize = const Size(1440, 900);
+    await tester.pump();
+    expect(find.text('Hidden'), findsNothing);
+    expect(find.text('LIGHT'), findsOneWidget);
+    expect(find.text('EN'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    bootstrap.dispose();
+  });
+
+  testWidgets(
+      'OrdersScreen and OrderDetailScreen render Live Firestore Sync badge and update status & tracking in real time',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final storage = await AppStorage.create();
+    await storage.setAuthToken('rst_token_123');
+    await storage.setUserJson(<String, dynamic>{
+      'id': 7,
+      'name': 'Dara',
+      'email': 'dara@reset.store',
+      'phone': '012345678',
+      'role': 'customer',
+      'email_verified_at': null,
+      'created_at': '2026-12-06T00:00:00Z',
+      'firebase_uid': 'fb_uid_customer_1',
+    });
+
+    final orderSummaryJson = <String, dynamic>{
+      'id': 88,
+      'number': 'RST-2026-00088',
+      'status': 'pending_payment',
+      'status_label': 'Pending Payment',
+      'status_color': 'warning',
+      'currency': 'KHR',
+      'exchange_rate': 4100,
+      'subtotal_cents': 140000,
+      'formatted_subtotal': '140,000 ៛',
+      'discount_cents': 0,
+      'formatted_discount': '0 ៛',
+      'discount_code': null,
+      'shipping_fee_cents': 0,
+      'formatted_shipping': '0 ៛',
+      'shipping_method': 'standard',
+      'total_cents': 140000,
+      'formatted_total': '140,000 ៛',
+      'total_charged_currency_amount': 140000,
+      'formatted_charged_total': '140,000 ៛',
+      'equivalent_khr_amount': 140000,
+      'formatted_equivalent_khr': '140,000 ៛',
+      'equivalent_usd_amount': 34.15,
+      'formatted_equivalent_usd': '\$34.15',
+      'items_count': 1,
+      'preview_item_names': const <String>['RESET Boxy Tee'],
+      'can_pay_now': true,
+      'created_at': '2026-12-06T09:00:00Z',
+      'formatted_created_at': 'Dec 06, 2026',
+      'paid_at': null,
+    };
+
+    final apiClient = ApiClient(
+      storage: storage,
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/v1/account/orders') {
+          return jsonMockResponse(<String, dynamic>{
+            'data': <Map<String, dynamic>>[orderSummaryJson],
+            'meta': <String, dynamic>{
+              'current_page': 1,
+              'last_page': 1,
+              'per_page': 10,
+              'total': 1,
+              'from': 1,
+              'to': 1,
+              'has_more_pages': false,
+            },
+          });
+        }
+        if (request.url.path == '/api/v1/account/orders/RST-2026-00088') {
+          return jsonMockResponse(<String, dynamic>{
+            'order_access_token': 'hmac_88',
+            'order': <String, dynamic>{
+              ...orderSummaryJson,
+              'email': 'dara@reset.store',
+              'phone': '012345678',
+              'shipping_address': <String, dynamic>{
+                'name': 'Dara',
+                'full_name': 'Dara',
+                'first_name': 'Dara',
+                'last_name': '',
+                'phone': '012345678',
+                'province': 'Phnom Penh',
+                'street_address': 'St 178',
+              },
+              'billing_address': <String, dynamic>{
+                'name': 'Dara',
+                'full_name': 'Dara',
+                'first_name': 'Dara',
+                'last_name': '',
+                'phone': '012345678',
+                'province': 'Phnom Penh',
+                'street_address': 'St 178',
+              },
+              'tracking_number': null,
+              'shipping_carrier': null,
+              'customer_notes': null,
+              'shipped_at': null,
+              'delivered_at': null,
+              'cancelled_at': null,
+              'items': const <dynamic>[],
+              'latest_payment': null,
+              'status_timeline': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'key': 'pending_payment',
+                  'label': 'Pending Payment',
+                  'completed': false,
+                  'active': true,
+                  'timestamp': '2026-12-06T09:00:00Z',
+                },
+              ],
+            },
+          });
+        }
+        return jsonMockResponse(<String, dynamic>{}, 404);
+      }),
+    );
+
+    final ordersController =
+        StreamController<List<Map<String, dynamic>>>.broadcast();
+    final detailController = StreamController<Map<String, dynamic>?>.broadcast();
+    addTearDown(() async {
+      await ordersController.close();
+      await detailController.close();
+    });
+
+    final fakeFirestore = _FakeFirestoreStorefrontService(
+      ordersController: ordersController,
+      orderDetailController: detailController,
+    );
+    final auth = AuthProvider(apiClient: apiClient, storage: storage);
+
+    await tester.pumpWidget(
+      await _wrapApp(
+        apiClient: apiClient,
+        storage: storage,
+        authProvider: auth,
+        wrapInScaffold: false,
+        child: OrdersScreen(firestoreService: fakeFirestore),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Live Firestore Sync'), findsOneWidget);
+    expect(find.text('Pending Payment'), findsOneWidget);
+
+    ordersController.add(<Map<String, dynamic>>[
+      <String, dynamic>{
+        'number': 'RST-2026-00088',
+        'status': 'shipped',
+        'tracking_number': 'JT-LIVE-888',
+        'shipping_carrier': 'J&T Express',
+      },
+    ]);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Shipped / In Transit'), findsOneWidget);
+    expect(find.textContaining('JT-LIVE-888'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(
+      await _wrapApp(
+        apiClient: apiClient,
+        storage: storage,
+        authProvider: auth,
+        wrapInScaffold: false,
+        child: OrderDetailScreen(
+          orderNumber: 'RST-2026-00088',
+          firestoreService: fakeFirestore,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Live Firestore Sync'), findsOneWidget);
+    detailController.add(<String, dynamic>{
+      'number': 'RST-2026-00088',
+      'status': 'delivered',
+      'shipping_carrier': 'J&T Express',
+      'tracking_number': 'JT-LIVE-888',
+      'delivered_at': '2026-12-06T14:00:00Z',
+    });
+    await tester.pumpAndSettle();
+
+    expect(find.text('Delivered'), findsNWidgets(2));
+    expect(find.textContaining('JT-LIVE-888'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

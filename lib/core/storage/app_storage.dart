@@ -12,6 +12,7 @@ class AppStorage {
   static const String _keyCartToken = 'reset_cart_token';
   static const String _keyOrderTokens = 'reset_order_tokens';
   static const String _keyBaseUrl = 'reset_api_base_url';
+  static const String _keyFcmToken = 'reset_fcm_token';
 
   final SharedPreferences _prefs;
 
@@ -93,6 +94,23 @@ class AppStorage {
   Future<void> clearAuth() async {
     await _prefs.remove(_keyAuthToken);
     await _prefs.remove(_keyUserJson);
+    await _prefs.remove(_keyFcmToken);
+  }
+
+  String? getFcmToken() {
+    final token = _prefs.getString(_keyFcmToken);
+    if (token == null || token.trim().isEmpty) {
+      return null;
+    }
+    return token.trim();
+  }
+
+  Future<void> setFcmToken(String? token) async {
+    if (token == null || token.trim().isEmpty) {
+      await _prefs.remove(_keyFcmToken);
+      return;
+    }
+    await _prefs.setString(_keyFcmToken, token.trim());
   }
 
   String? getCartToken() {

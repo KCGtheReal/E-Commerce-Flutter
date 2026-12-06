@@ -1,21 +1,28 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/api/api_client.dart';
 import '../../core/api/api_exceptions.dart';
+import '../../core/firebase/firestore_storefront_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/app_tokens.dart';
+import '../../core/utils/json_helpers.dart';
 import '../../models/common_models.dart';
 import '../../models/order_payment_models.dart';
 import '../../providers/app_navigation_provider.dart';
 import '../../providers/app_settings_provider.dart';
+import '../../providers/auth_provider.dart';
 import '../../widgets/common_states.dart';
 import '../../widgets/reset_scaffold.dart';
 import '../payment/khqr_payment_screen.dart';
 import 'order_detail_screen.dart';
 
 class OrdersScreen extends StatefulWidget {
-  const OrdersScreen({super.key});
+  const OrdersScreen({super.key, this.firestoreService});
+
+  final FirestoreStorefrontService? firestoreService;
 
   @override
   State<OrdersScreen> createState() => _OrdersScreenState();
@@ -23,15 +30,140 @@ class OrdersScreen extends StatefulWidget {
 
 class _OrdersScreenState extends State<OrdersScreen> {
   final List<OrderSummaryDto> _orders = <OrderSummaryDto>[];
+  final Map<String, Map<String, dynamic>> _liveSnapshotsByNumber =
+      <String, Map<String, dynamic>>{};
+
+  StreamSubscription<List<Map<String, dynamic>>>? _ordersSub;
+  String? _subscribedUid;
+  bool _isLiveFirestoreSync = false;
+  bool _refreshingFromStream = false;
+
   PaginationMeta? _meta;
   bool _isLoading = true;
   bool _isLoadingMore = false;
   String? _errorMessage;
 
+  FirestoreStorefrontService _resolveFirestoreService() {
+    if (widget.firestoreService != null) {
+      return widget.firestoreService!;
+    }
+    try {
+      return context.read<FirestoreStorefrontService>();
+    } catch (_) {
+      return FirestoreStorefrontService();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _loadOrders(page: 1, reset: true);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncFirestoreSubscription();
+  }
+
+  void _syncFirestoreSubscription() {
+    final firebaseUid = context.watch<AuthProvider>().user?.firebaseUid?.trim();
+    final firestore = _resolveFirestoreService();
+
+    if (firebaseUid == null || firebaseUid.isEmpty || !firestore.isAvailable) {
+      if (_ordersSub != null || _isLiveFirestoreSync) {
+        _ordersSub?.cancel();
+        _ordersSub = null;
+        _subscribedUid = null;
+        if (mounted) {
+          setState(() => _isLiveFirestoreSync = false);
+        }
+      }
+      return;
+    }
+
+    if (_subscribedUid == firebaseUid && _ordersSub != null) {
+      return;
+    }
+
+    _ordersSub?.cancel();
+    _subscribedUid = firebaseUid;
+    _isLiveFirestoreSync = true;
+
+    _ordersSub = firestore.watchCustomerOrders(firebaseUid).listen(
+      (docs) {
+        if (!mounted) {
+          return;
+        }
+        final locale = context.read<AppSettingsProvider>().locale;
+        var hasUnloadedOrder = false;
+        setState(() {
+          _isLiveFirestoreSync = true;
+          for (final doc in docs) {
+            final number = asNullableString(doc['number']);
+            if (number == null) {
+              continue;
+            }
+            _liveSnapshotsByNumber[number] = doc;
+            final index = _orders.indexWhere((o) => o.number == number);
+            if (index >= 0) {
+              _orders[index] = _orders[index].mergeFirestoreSnapshot(
+                doc,
+                locale: locale,
+              );
+            } else {
+              hasUnloadedOrder = true;
+            }
+          }
+        });
+        if (hasUnloadedOrder && !_isLoading && !_refreshingFromStream) {
+          _refreshOrdersSilently();
+        }
+      },
+      onError: (Object error) {
+        debugPrint('Firestore customer orders stream warning: $error');
+        if (mounted) {
+          setState(() => _isLiveFirestoreSync = false);
+        }
+      },
+    );
+  }
+
+  Future<void> _refreshOrdersSilently() async {
+    _refreshingFromStream = true;
+    try {
+      final res = await context.read<ApiClient>().getOrders(page: 1);
+      if (!mounted) {
+        return;
+      }
+      final locale = context.read<AppSettingsProvider>().locale;
+      setState(() {
+        _orders
+          ..clear()
+          ..addAll(_applyLiveSnapshots(res.data, locale: locale));
+        _meta = res.meta;
+      });
+    } catch (e) {
+      debugPrint('Silent order list refresh skipped: $e');
+    } finally {
+      _refreshingFromStream = false;
+    }
+  }
+
+  List<OrderSummaryDto> _applyLiveSnapshots(
+    List<OrderSummaryDto> rows, {
+    required String locale,
+  }) {
+    if (_liveSnapshotsByNumber.isEmpty) {
+      return rows;
+    }
+    return rows.map((order) {
+      final liveDoc = _liveSnapshotsByNumber[order.number];
+      if (liveDoc == null) {
+        return order;
+      }
+      return order.mergeFirestoreSnapshot(liveDoc, locale: locale);
+    }).toList();
   }
 
   Future<void> _loadOrders({required int page, bool reset = false}) async {
@@ -48,11 +180,13 @@ class _OrdersScreenState extends State<OrdersScreen> {
       if (!mounted) {
         return;
       }
+      final locale = context.read<AppSettingsProvider>().locale;
+      final merged = _applyLiveSnapshots(res.data, locale: locale);
       setState(() {
         if (reset) {
           _orders.clear();
         }
-        _orders.addAll(res.data);
+        _orders.addAll(merged);
         _meta = res.meta;
         _isLoading = false;
         _isLoadingMore = false;
@@ -67,6 +201,12 @@ class _OrdersScreenState extends State<OrdersScreen> {
         _isLoadingMore = false;
       });
     }
+  }
+
+  @override
+  void dispose() {
+    _ordersSub?.cancel();
+    super.dispose();
   }
 
   @override
@@ -93,14 +233,26 @@ class _OrdersScreenState extends State<OrdersScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text(
-                          strings.get('account_orders'),
-                          style: AppTheme.displayStyle(
-                            locale: settings.locale,
-                            fontSize: 24,
-                            fontWeight: FontWeight.w800,
-                            color: palette.textPrimary,
-                          ),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            Text(
+                              strings.get('account_orders'),
+                              style: AppTheme.displayStyle(
+                                locale: settings.locale,
+                                fontSize: 24,
+                                fontWeight: FontWeight.w800,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            if (_isLiveFirestoreSync)
+                              SemanticStatusBadge(
+                                label: strings.get('live_firestore_sync'),
+                                colorKey: 'success',
+                              ),
+                          ],
                         ),
                         const SizedBox(height: 4),
                         Text(
@@ -147,6 +299,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   itemCount: _orders.length,
                   itemBuilder: (context, index) {
                     final order = _orders[index];
+                    final liveTracking = asNullableString(
+                      _liveSnapshotsByNumber[order.number]?['tracking_number'],
+                    );
                     return Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 840),
@@ -190,6 +345,19 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                   color: palette.textSecondary,
                                 ),
                               ),
+                              if (liveTracking != null) ...<Widget>[
+                                const SizedBox(height: 6),
+                                Text(
+                                  '${strings.get('order_tracking_number')}: $liveTracking',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppTheme.monoStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.accent,
+                                  ),
+                                ),
+                              ],
                               if (order.previewItemNames.isNotEmpty) ...<Widget>[
                                 const SizedBox(height: 6),
                                 Text(
@@ -271,6 +439,8 @@ class _OrdersScreenState extends State<OrdersScreen> {
                                             MaterialPageRoute<void>(
                                               builder: (_) => OrderDetailScreen(
                                                 orderNumber: order.number,
+                                                firestoreService:
+                                                    widget.firestoreService,
                                               ),
                                             ),
                                           )

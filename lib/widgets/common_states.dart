@@ -8,21 +8,7 @@ import '../core/theme/app_tokens.dart';
 import '../providers/app_settings_provider.dart';
 import '../screens/auth/login_screen.dart';
 
-Color parseHexColor(String hex, {Color fallback = AppColors.onyxBlack}) {
-  final cleaned = hex.trim().replaceAll('#', '');
-  if (cleaned.length == 6) {
-    final parsed = int.tryParse('FF$cleaned', radix: 16);
-    if (parsed != null) {
-      return Color(parsed);
-    }
-  } else if (cleaned.length == 8) {
-    final parsed = int.tryParse(cleaned, radix: 16);
-    if (parsed != null) {
-      return Color(parsed);
-    }
-  }
-  return fallback;
-}
+export '../core/utils/color_helpers.dart' show parseHexColor;
 
 class ResetNetworkImage extends StatelessWidget {
   const ResetNetworkImage({

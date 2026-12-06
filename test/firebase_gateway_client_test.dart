@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +15,7 @@ import 'package:reset_store/core/firebase/firebase_gateway_client.dart';
 import 'package:reset_store/core/firebase/runtime_endpoint_resolver.dart';
 import 'package:reset_store/core/storage/app_storage.dart';
 import 'package:reset_store/core/theme/app_theme.dart';
+import 'package:reset_store/models/auth_account_models.dart';
 import 'package:reset_store/models/bootstrap_page_models.dart';
 import 'package:reset_store/models/catalog_models.dart';
 import 'package:reset_store/providers/app_settings_provider.dart';
@@ -988,6 +991,126 @@ void main() {
       expect(coldSelection, isNotNull);
       expect(coldSelection!.backendUrl, 'https://cold-tunnel.trycloudflare.com');
       expect(coldSelection.gatewayUrl, '');
+    });
+  });
+
+  group('Firebase Auth & FCM API Client integration', () {
+    test(
+        'loginWithFirebase, register/login firebase_id_token, and FCM token endpoints send expected contracts',
+        () async {
+      final requests = <http.Request>[];
+      final mockHttp = MockClient((request) async {
+        requests.add(request);
+        if (request.url.path == '/api/v1/auth/firebase-login') {
+          return jsonMockResponse(<String, dynamic>{
+            'token': 'rst_firebase_session_token',
+            'token_type': 'Bearer',
+            'expires_at': null,
+            'user': <String, dynamic>{
+              'id': 12,
+              'name': 'Sokha',
+              'email': 'sokha@reset.store',
+              'phone': '012999888',
+              'role': 'customer',
+              'email_verified_at': null,
+              'created_at': '2026-12-06T00:00:00Z',
+              'firebase_uid': 'firebase_uid_abc',
+            },
+            'cart': <String, dynamic>{
+              'currency': 'KHR',
+              'exchange_rate': 4100,
+              'province': 'Phnom Penh',
+              'shipping_method': 'standard',
+              'subtotal_cents': 0,
+              'formatted_subtotal': '0 ៛',
+              'discount_cents': 0,
+              'formatted_discount': '0 ៛',
+              'shipping_fee_cents': 0,
+              'formatted_shipping': '0 ៛',
+              'total_cents': 0,
+              'formatted_total': '0 ៛',
+              'converted_total': 0.0,
+              'free_shipping_threshold_cents': 200000,
+              'formatted_free_shipping_threshold': '200,000 ៛',
+              'free_shipping_qualified': false,
+              'free_shipping_remaining_cents': 200000,
+              'free_shipping_remaining_formatted': '200,000 ៛',
+              'free_shipping_progress_percent': 0,
+              'cart_token': null,
+              'item_count': 0,
+              'items': const <dynamic>[],
+            },
+          });
+        }
+        if (request.url.path == '/api/v1/account/fcm-token') {
+          return jsonMockResponse(<String, dynamic>{'message': 'ok'});
+        }
+        return jsonMockResponse(<String, dynamic>{}, 404);
+      });
+
+      final storage = await AppStorage.create();
+      final api = ApiClient(storage: storage, httpClient: mockHttp);
+
+      final authRes = await api.loginWithFirebase(
+        idToken: 'firebase_id_token_999',
+        name: 'Sokha',
+        phone: '012999888',
+        deviceName: 'pixel-9',
+      );
+      expect(authRes.token, 'rst_firebase_session_token');
+      expect(authRes.user.firebaseUid, 'firebase_uid_abc');
+      expect(storage.getAuthToken(), 'rst_firebase_session_token');
+      expect(storage.getUserJson()?['firebase_uid'], 'firebase_uid_abc');
+
+      await api.registerFcmToken(
+        token: 'fcm_token_value',
+        platform: 'android',
+        deviceName: 'pixel-9',
+      );
+      await api.removeFcmToken('fcm_token_value');
+
+      expect(requests, hasLength(3));
+      final loginReq = jsonDecode(requests[0].body) as Map<String, dynamic>;
+      expect(loginReq['id_token'], 'firebase_id_token_999');
+      expect(loginReq['name'], 'Sokha');
+      expect(loginReq['phone'], '012999888');
+      expect(loginReq['device_name'], 'pixel-9');
+
+      expect(requests[1].method, 'POST');
+      expect(
+        requests[1].headers['Authorization'],
+        'Bearer rst_firebase_session_token',
+      );
+      final fcmAddBody = jsonDecode(requests[1].body) as Map<String, dynamic>;
+      expect(fcmAddBody['token'], 'fcm_token_value');
+      expect(fcmAddBody['platform'], 'android');
+      expect(fcmAddBody['device_name'], 'pixel-9');
+
+      expect(requests[2].method, 'DELETE');
+      expect(
+        requests[2].headers['Authorization'],
+        'Bearer rst_firebase_session_token',
+      );
+      final fcmRemoveBody =
+          jsonDecode(requests[2].body) as Map<String, dynamic>;
+      expect(fcmRemoveBody['token'], 'fcm_token_value');
+
+      const regReq = RegisterRequest(
+        name: 'Sokha',
+        email: 'sokha@reset.store',
+        phone: '012999888',
+        password: 'password123',
+        passwordConfirmation: 'password123',
+        firebaseIdToken: 'fb_token_reg',
+      );
+      expect(regReq.toJson()['firebase_id_token'], 'fb_token_reg');
+
+      const loginReqDto = LoginRequest(
+        email: 'sokha@reset.store',
+        password: 'password123',
+        firebaseIdToken: 'fb_token_login',
+      );
+      expect(loginReqDto.toJson()['firebase_id_token'], 'fb_token_login');
     });
   });
 }

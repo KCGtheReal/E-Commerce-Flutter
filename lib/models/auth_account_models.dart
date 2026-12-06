@@ -12,6 +12,7 @@ class UserDto {
     required this.role,
     required this.emailVerifiedAt,
     required this.createdAt,
+    this.firebaseUid,
   });
 
   final int id;
@@ -21,6 +22,7 @@ class UserDto {
   final String role;
   final String? emailVerifiedAt;
   final String createdAt;
+  final String? firebaseUid;
 
   factory UserDto.fromJson(Map<String, dynamic> json) {
     return UserDto(
@@ -31,6 +33,7 @@ class UserDto {
       role: asString(json['role'], fallback: 'customer'),
       emailVerifiedAt: asNullableString(json['email_verified_at']),
       createdAt: asString(json['created_at']),
+      firebaseUid: asNullableString(json['firebase_uid']),
     );
   }
 
@@ -42,6 +45,7 @@ class UserDto {
         'role': role,
         'email_verified_at': emailVerifiedAt,
         'created_at': createdAt,
+        'firebase_uid': firebaseUid,
       };
 }
 
@@ -130,6 +134,7 @@ class RegisterRequest {
     required this.password,
     required this.passwordConfirmation,
     this.deviceName = 'flutter-app',
+    this.firebaseIdToken,
   });
 
   final String name;
@@ -138,6 +143,22 @@ class RegisterRequest {
   final String password;
   final String passwordConfirmation;
   final String deviceName;
+  final String? firebaseIdToken;
+
+  RegisterRequest copyWith({
+    String? firebaseIdToken,
+    String? deviceName,
+  }) {
+    return RegisterRequest(
+      name: name,
+      email: email,
+      phone: phone,
+      password: password,
+      passwordConfirmation: passwordConfirmation,
+      deviceName: deviceName ?? this.deviceName,
+      firebaseIdToken: firebaseIdToken ?? this.firebaseIdToken,
+    );
+  }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'name': name,
@@ -146,6 +167,8 @@ class RegisterRequest {
         'password': password,
         'password_confirmation': passwordConfirmation,
         'device_name': deviceName,
+        if (firebaseIdToken != null && firebaseIdToken!.trim().isNotEmpty)
+          'firebase_id_token': firebaseIdToken!.trim(),
       };
 }
 
@@ -154,16 +177,32 @@ class LoginRequest {
     required this.email,
     required this.password,
     this.deviceName = 'flutter-app',
+    this.firebaseIdToken,
   });
 
   final String email;
   final String password;
   final String deviceName;
+  final String? firebaseIdToken;
+
+  LoginRequest copyWith({
+    String? firebaseIdToken,
+    String? deviceName,
+  }) {
+    return LoginRequest(
+      email: email,
+      password: password,
+      deviceName: deviceName ?? this.deviceName,
+      firebaseIdToken: firebaseIdToken ?? this.firebaseIdToken,
+    );
+  }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'email': email,
         'password': password,
         'device_name': deviceName,
+        if (firebaseIdToken != null && firebaseIdToken!.trim().isNotEmpty)
+          'firebase_id_token': firebaseIdToken!.trim(),
       };
 }
 

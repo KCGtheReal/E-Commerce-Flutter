@@ -41,6 +41,7 @@ class ApiEndpoints {
   // Authentication
   static const String authRegister = '$prefix/auth/register';
   static const String authLogin = '$prefix/auth/login';
+  static const String authFirebaseLogin = '$prefix/auth/firebase-login';
   static const String authLogout = '$prefix/auth/logout';
   static const String authForgotPassword = '$prefix/auth/forgot-password';
   static const String authMe = '$prefix/auth/me';
@@ -48,6 +49,7 @@ class ApiEndpoints {
 
   // Customer Account Portal
   static const String accountProfile = '$prefix/account/profile';
+  static const String accountFcmToken = '$prefix/account/fcm-token';
   static const String accountOrders = '$prefix/account/orders';
   static String accountOrderDetail(String orderNumber) =>
       '$prefix/account/orders/${Uri.encodeComponent(orderNumber)}';
