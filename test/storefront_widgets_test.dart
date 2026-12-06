@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:reset_store/core/api/api_client.dart';
+import 'package:reset_store/core/firebase/firebase_auth_service.dart';
 import 'package:reset_store/core/firebase/firebase_remote_config_service.dart';
 import 'package:reset_store/core/firebase/firestore_storefront_service.dart';
 import 'package:reset_store/core/storage/app_storage.dart';
@@ -21,8 +22,12 @@ import 'package:reset_store/providers/auth_provider.dart';
 import 'package:reset_store/providers/bootstrap_provider.dart';
 import 'package:reset_store/providers/cart_provider.dart';
 import 'package:reset_store/providers/wishlist_provider.dart';
+import 'package:reset_store/screens/account/account_hub_screen.dart';
 import 'package:reset_store/screens/account/order_detail_screen.dart';
 import 'package:reset_store/screens/account/orders_screen.dart';
+import 'package:reset_store/screens/auth/forgot_password_screen.dart';
+import 'package:reset_store/screens/auth/login_screen.dart';
+import 'package:reset_store/screens/auth/register_screen.dart';
 import 'package:reset_store/screens/checkout/checkout_screen.dart';
 import 'package:reset_store/screens/home/home_screen.dart';
 import 'package:reset_store/screens/product/product_detail_screen.dart';
@@ -996,6 +1001,100 @@ void main() {
 
     expect(find.text('Delivered'), findsNWidgets(2));
     expect(find.textContaining('JT-LIVE-888'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'LoginScreen, RegisterScreen, AccountHubScreen, and ForgotPasswordScreen render Google Sign-In and reset flows without overflow at 360px',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final storage = await AppStorage.create();
+    final apiClient = ApiClient(
+      storage: storage,
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/api/v1/auth/forgot-password') {
+          return jsonMockResponse(<String, dynamic>{
+            'message': 'passwords.sent',
+            'status': 'passwords.sent',
+          });
+        }
+        return jsonMockResponse(<String, dynamic>{});
+      }),
+    );
+    final auth = AuthProvider(
+      apiClient: apiClient,
+      storage: storage,
+      firebaseAuthService: FirebaseAuthService(
+        onGoogleSignInOverride: () async => const FirebaseAuthUserSession(
+          uid: 'g-uid-widget',
+          email: 'widget@reset.store',
+          displayName: 'Widget User',
+          idToken: 'widget-id-token',
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(
+      await _wrapApp(
+        apiClient: apiClient,
+        storage: storage,
+        authProvider: auth,
+        wrapInScaffold: false,
+        child: const LoginScreen(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Continue with Google'), findsOneWidget);
+    expect(find.text('Forgot your password?'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(
+      await _wrapApp(
+        apiClient: apiClient,
+        storage: storage,
+        authProvider: auth,
+        wrapInScaffold: false,
+        child: const RegisterScreen(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Continue with Google'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(
+      await _wrapApp(
+        apiClient: apiClient,
+        storage: storage,
+        authProvider: auth,
+        child: const AccountHubScreen(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Forgot your password?'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(
+      await _wrapApp(
+        apiClient: apiClient,
+        storage: storage,
+        authProvider: auth,
+        wrapInScaffold: false,
+        child: const ForgotPasswordScreen(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'buyer@reset.store');
+    await tester.tap(find.text('Send Reset Link'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('We have sent a password reset link to your email'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }

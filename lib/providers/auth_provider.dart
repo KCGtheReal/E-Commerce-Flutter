@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart'
+    show GoogleSignInException, GoogleSignInExceptionCode;
 
 import '../core/api/api_client.dart';
 import '../core/api/api_exceptions.dart';
@@ -128,9 +130,7 @@ class AuthProvider extends ChangeNotifier {
         );
       }
 
-      _token = res.token;
-      _user = res.user;
-      _cartProvider?.hydrateFromPayload(res.cart);
+      _hydrateSessionFromResponse(res);
       await _wishlistProvider?.loadWishlist(silent: true);
       await _notifySessionChanged(_user);
       return res;
@@ -138,6 +138,94 @@ class AuthProvider extends ChangeNotifier {
       _isLoading = false;
       _safeNotify();
     }
+  }
+
+  /// Authenticates using Google Sign-In + Firebase Auth and syncs with Laravel.
+  ///
+  /// Returns `null` when the user dismisses or cancels the Google prompt.
+  Future<AuthResponse?> signInWithGoogle() async {
+    if (!_firebaseAuthService.isAvailable) {
+      throw const ApiException(
+        statusCode: 503,
+        code: 'GOOGLE_SIGNIN_UNAVAILABLE',
+        message: 'Google Sign-In is unavailable offline.',
+      );
+    }
+
+    _isLoading = true;
+    _safeNotify();
+    try {
+      late final FirebaseAuthUserSession? session;
+      try {
+        session = await _firebaseAuthService.signInWithGoogle();
+      } on GoogleSignInException catch (e) {
+        throw _mapGoogleSignInException(e);
+      } on FirebaseAuthException catch (e) {
+        throw _mapFirebaseAuthException(e);
+      } catch (e) {
+        debugPrint('Google Sign-In error: $e');
+        throw const ApiException(
+          statusCode: 500,
+          code: 'GOOGLE_SIGNIN_FAILED',
+          message: 'Unable to sign in with Google right now. Please try again.',
+        );
+      }
+
+      if (session == null) {
+        return null;
+      }
+
+      final freshToken = await _firebaseAuthService.getIdToken(
+        forceRefresh: true,
+      );
+      final idToken =
+          (freshToken != null && freshToken.trim().isNotEmpty)
+              ? freshToken
+              : session.idToken;
+      if (idToken == null || idToken.trim().isEmpty) {
+        throw const ApiException(
+          statusCode: 401,
+          code: 'INVALID_FIREBASE_TOKEN',
+          message: 'Unable to sign in with Google right now. Please try again.',
+        );
+      }
+
+      final res = await _apiClient.loginWithFirebase(
+        idToken: idToken,
+        name: session.displayName,
+      );
+
+      _hydrateSessionFromResponse(res);
+      await _wishlistProvider?.loadWishlist(silent: true);
+      await _notifySessionChanged(_user);
+      return res;
+    } finally {
+      _isLoading = false;
+      _safeNotify();
+    }
+  }
+
+  void _hydrateSessionFromResponse(AuthResponse res) {
+    _token = res.token;
+    _user = res.user;
+    _cartProvider?.hydrateFromPayload(res.cart);
+  }
+
+  ApiException _mapGoogleSignInException(GoogleSignInException exception) {
+    if (exception.code == GoogleSignInExceptionCode.clientConfigurationError ||
+        exception.code == GoogleSignInExceptionCode.providerConfigurationError) {
+      return const ApiException(
+        statusCode: 503,
+        code: 'GOOGLE_CONFIG_ERROR',
+        message:
+            'Google Sign-In is not configured on this device yet. Please use email sign-in.',
+      );
+    }
+    return const ApiException(
+      statusCode: 500,
+      code: 'GOOGLE_SIGNIN_FAILED',
+      message: 'Unable to sign in with Google right now. Please try again.',
+    );
   }
 
   Future<AuthResponse> _loginWithFirebasePrimary({
@@ -264,9 +352,7 @@ class AuthProvider extends ChangeNotifier {
         rethrow;
       }
 
-      _token = res.token;
-      _user = res.user;
-      _cartProvider?.hydrateFromPayload(res.cart);
+      _hydrateSessionFromResponse(res);
       await _wishlistProvider?.loadWishlist(silent: true);
       await _notifySessionChanged(_user);
       return res;
@@ -310,15 +396,46 @@ class AuthProvider extends ChangeNotifier {
     _isLoading = true;
     _safeNotify();
     final normalized = email.trim();
+    var sentViaFirebase = false;
     try {
       if (_firebaseAuthService.isAvailable) {
         try {
           await _firebaseAuthService.sendPasswordResetEmail(normalized);
+          sentViaFirebase = true;
+        } on FirebaseAuthException catch (e) {
+          if (e.code == 'invalid-email') {
+            throw _mapFirebaseAuthException(e);
+          }
+          if (e.code == 'too-many-requests') {
+            throw _mapFirebaseAuthException(e);
+          }
+          debugPrint('Firebase password reset fallback to REST: ${e.code}');
         } catch (e) {
           debugPrint('Firebase password reset skipped: $e');
         }
       }
-      return await _apiClient.forgotPassword(normalized);
+
+      try {
+        final restRes = await _apiClient.forgotPassword(normalized);
+        final msg = restRes.message.trim();
+        if (msg.isEmpty || msg == 'passwords.sent') {
+          return ForgotPasswordResponse(
+            message:
+                'We have sent a password reset link to your email. Please check your inbox and spam folder.',
+            status: restRes.status,
+          );
+        }
+        return restRes;
+      } catch (e) {
+        if (sentViaFirebase) {
+          return const ForgotPasswordResponse(
+            message:
+                'We have sent a password reset link to your email. Please check your inbox and spam folder.',
+            status: 'passwords.sent',
+          );
+        }
+        rethrow;
+      }
     } finally {
       _isLoading = false;
       _safeNotify();

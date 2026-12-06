@@ -7,6 +7,7 @@ import '../../core/theme/app_tokens.dart';
 import '../../providers/app_settings_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../widgets/common_states.dart';
+import '../../widgets/google_auth_button.dart';
 import '../../widgets/reset_logo.dart';
 import '../../widgets/reset_scaffold.dart';
 import 'forgot_password_screen.dart';
@@ -26,6 +27,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool _obscurePassword = true;
   bool _submitting = false;
+  bool _googleSubmitting = false;
   String? _errorMessage;
   Map<String, List<String>> _fieldErrors = const <String, List<String>>{};
 
@@ -66,6 +68,33 @@ class _LoginScreenState extends State<LoginScreen> {
     } finally {
       if (mounted) {
         setState(() => _submitting = false);
+      }
+    }
+  }
+
+  Future<void> _signInWithGoogle() async {
+    setState(() {
+      _googleSubmitting = true;
+      _errorMessage = null;
+      _fieldErrors = const <String, List<String>>{};
+    });
+
+    try {
+      final res = await context.read<AuthProvider>().signInWithGoogle();
+      if (!mounted) {
+        return;
+      }
+      if (res != null) {
+        Navigator.of(context).pop(true);
+      }
+    } on ApiException catch (e) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _errorMessage = e.message);
+    } finally {
+      if (mounted) {
+        setState(() => _googleSubmitting = false);
       }
     }
   }
@@ -182,7 +211,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     const SizedBox(height: 8),
                     ElevatedButton(
-                      onPressed: _submitting ? null : _submit,
+                      onPressed:
+                          (_submitting || _googleSubmitting) ? null : _submit,
                       child: _submitting
                           ? const SizedBox(
                               width: 18,
@@ -190,6 +220,15 @@ class _LoginScreenState extends State<LoginScreen> {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : Text(strings.get('nav_login')),
+                    ),
+                    const SizedBox(height: 14),
+                    const AuthOrDivider(),
+                    const SizedBox(height: 14),
+                    GoogleAuthButton(
+                      label: strings.get('auth_continue_with_google'),
+                      isLoading: _googleSubmitting,
+                      enabled: !_submitting,
+                      onPressed: _signInWithGoogle,
                     ),
                     const SizedBox(height: 12),
                     Text(
@@ -204,8 +243,9 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(height: 16),
                     Divider(color: palette.borderSubtle),
                     const SizedBox(height: 12),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
                         Text(
                           strings.get('auth_dont_have_account'),

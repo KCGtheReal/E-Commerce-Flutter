@@ -293,6 +293,13 @@ class AppStrings {
     'auth_already_have_account': 'Already registered?',
     'auth_forgot_password': 'Forgot your password?',
     'auth_cart_merge_note': 'Any items in your guest bag will merge automatically.',
+    'auth_continue_with_google': 'Continue with Google',
+    'auth_or': 'OR',
+    'auth_google_unavailable': 'Google Sign-In is unavailable offline.',
+    'auth_google_failed':
+        'Unable to sign in with Google right now. Please try again.',
+    'auth_reset_link_sent':
+        'We have sent a password reset link to your email. Please check your inbox and spam folder.',
     'password': 'Password',
     'confirm_password': 'Confirm Password',
     'current_password': 'Current Password',
@@ -661,6 +668,13 @@ class AppStrings {
     'auth_already_have_account': 'មានគណនីរួចហើយមែនទេ?',
     'auth_forgot_password': 'ភ្លេចពាក្យសម្ងាត់?',
     'auth_cart_merge_note': 'ទំនិញក្នុងកន្ត្រកបច្ចុប្បន្ននឹងត្រូវបញ្ចូលទៅគណនីដោយស្វ័យប្រវត្តិ។',
+    'auth_continue_with_google': 'បន្តជាមួយ Google',
+    'auth_or': 'ឬ',
+    'auth_google_unavailable': 'ការចូលតាម Google មិនអាចប្រើបានពេលគ្មានអ៊ីនធឺណិតទេ។',
+    'auth_google_failed':
+        'មិនអាចចូលប្រើតាម Google បានទេនៅពេលនេះ។ សូមព្យាយាមម្តងទៀត។',
+    'auth_reset_link_sent':
+        'យើងបានផ្ញើតំណភ្ជាប់កំណត់ពាក្យសម្ងាត់ថ្មីទៅកាន់អ៊ីមែលរបស់អ្នករួចហើយ។ សូមពិនិត្យប្រអប់សារ និង Spam របស់អ្នក។',
     'password': 'ពាក្យសម្ងាត់',
     'confirm_password': 'បញ្ជាក់ពាក្យសម្ងាត់',
     'current_password': 'ពាក្យសម្ងាត់បច្ចុប្បន្ន',

@@ -34,8 +34,16 @@ class _FakeFirebaseAuthService extends FirebaseAuthService {
   int deleteCalls = 0;
   int signOutCalls = 0;
   int resetEmailCalls = 0;
+  int googleSignInCalls = 0;
   String? lastResetEmail;
   String? lastDisplayName;
+  bool cancelGoogleSignIn = false;
+  FirebaseAuthUserSession googleSession = const FirebaseAuthUserSession(
+    uid: 'fb_google_1',
+    email: 'google.user@reset.store',
+    displayName: 'Sokha Google',
+    idToken: 'google-firebase-token-xyz',
+  );
 
   @override
   bool get isAvailable => true;
@@ -86,6 +94,16 @@ class _FakeFirebaseAuthService extends FirebaseAuthService {
   Future<void> sendPasswordResetEmail(String email) async {
     resetEmailCalls += 1;
     lastResetEmail = email;
+  }
+
+  @override
+  Future<FirebaseAuthUserSession?> signInWithGoogle() async {
+    googleSignInCalls += 1;
+    if (cancelGoogleSignIn) {
+      return null;
+    }
+    idTokenValue = googleSession.idToken ?? idTokenValue;
+    return googleSession;
   }
 
   @override
@@ -216,6 +234,7 @@ void main() {
       await authService.createUserWithEmailAndPassword('a@b.com', 'password'),
       isNull,
     );
+    expect(await authService.signInWithGoogle(), isNull);
     expect(await authService.getIdToken(), isNull);
     await authService.sendPasswordResetEmail('a@b.com');
     await authService.deleteCurrentUser();
@@ -705,5 +724,64 @@ void main() {
     expect(provider.exchangeRate, 4100);
     expect(provider.freeShippingThreshold, 200000);
     provider.dispose();
+  });
+
+  test('AuthProvider.signInWithGoogle exchanges token, handles cancel, and forgotPassword tolerates offline REST after Firebase email',
+      () async {
+    final storage = await AppStorage.create();
+    final requests = <String>[];
+    final fakeAuth = _FakeFirebaseAuthService();
+
+    final apiClient = ApiClient(
+      storage: storage,
+      httpClient: MockClient((request) async {
+        requests.add('${request.method} ${request.url.path}:${request.body}');
+        if (request.url.path == '/api/v1/auth/firebase-login') {
+          return jsonMockResponse(
+            _authPayload(
+              firebaseUid: 'fb_google_1',
+              email: 'google.user@reset.store',
+            ),
+          );
+        }
+        if (request.url.path == '/api/v1/auth/forgot-password') {
+          return jsonMockResponse(
+            <String, dynamic>{'message': 'passwords.sent'},
+            503,
+          );
+        }
+        return jsonMockResponse(<String, dynamic>{});
+      }),
+    );
+
+    final authProvider = AuthProvider(
+      apiClient: apiClient,
+      storage: storage,
+      firebaseAuthService: fakeAuth,
+    );
+
+    // 1. User cancellation returns null cleanly
+    fakeAuth.cancelGoogleSignIn = true;
+    expect(await authProvider.signInWithGoogle(), isNull);
+    expect(authProvider.isAuthenticated, isFalse);
+    expect(requests, isEmpty);
+
+    // 2. Successful Google Sign-In exchanges Firebase token with Laravel
+    fakeAuth.cancelGoogleSignIn = false;
+    final res = await authProvider.signInWithGoogle();
+    expect(res, isNotNull);
+    expect(authProvider.isAuthenticated, isTrue);
+    expect(authProvider.user?.email, 'google.user@reset.store');
+    expect(requests.single, contains('/api/v1/auth/firebase-login'));
+    expect(requests.single, contains('"id_token":"google-firebase-token-xyz"'));
+
+    // 3. Forgot password still succeeds when Firebase sends reset email while REST returns 503
+    final resetRes = await authProvider.forgotPassword('dara@reset.store');
+    expect(fakeAuth.resetEmailCalls, 1);
+    expect(fakeAuth.lastResetEmail, 'dara@reset.store');
+    expect(
+      resetRes.message,
+      contains('We have sent a password reset link to your email'),
+    );
   });
 }

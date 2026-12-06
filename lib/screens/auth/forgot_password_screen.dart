@@ -45,7 +45,13 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       if (!mounted) {
         return;
       }
-      setState(() => _successMessage = res.message);
+      final strings = context.read<AppSettingsProvider>().strings;
+      final normalized = res.message.trim();
+      final displayMessage =
+          normalized.isEmpty || normalized == 'passwords.sent'
+              ? strings.get('auth_reset_link_sent')
+              : normalized;
+      setState(() => _successMessage = displayMessage);
     } on ApiException catch (e) {
       if (!mounted) {
         return;
